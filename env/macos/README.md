@@ -8,8 +8,9 @@ Not the fork's supported route (`./omw` builds on Linux and Windows): a port for
    `vcpkg-configuration.json` naming `vcpkg/ports` and this folder as overlays; then, there:
    `VCPKG_ROOT=../vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1 ../vcpkg/vcpkg install --triplet x64-osx-openmw
    --host-triplet arm64-osx --x-install-root=../installed`.
-3. `env/macos/configure.sh` (moved to `out/mac/`), then `cmake --build out/mac/build --target openmw openmw-iniimporter`:
-   Homebrew's Clang 23 against the SDK's libc++, macOS 26, no Qt programs, no crash catcher.
+3. `env/macos/configure.sh` (moved to `out/mac/`), then `cmake --build out/mac/build --target openmw openmw-iniimporter
+   openmw-launcher openmw-wizard openmw-cs`:
+   Homebrew's Clang 23 against the SDK's libc++, macOS 26 (Qt for 14, which its Cocoa plugin needs), no crash catcher.
 4. Run with `DYLD_LIBRARY_PATH` naming a folder holding the Khronos loader (`libvulkan.1.dylib`) and
    `VK_ICD_FILENAMES` naming the RADV ICD manifest; `openmw-iniimporter` writes `~/.config/openmw/openmw.cfg`
    as `./omw release setup` does.
