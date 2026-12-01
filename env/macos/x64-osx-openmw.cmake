@@ -10,3 +10,7 @@ set(VCPKG_C_FLAGS "-g1 -fno-omit-frame-pointer")
 set(VCPKG_CXX_FLAGS "-g1 -fno-omit-frame-pointer")
 # OpenSceneGraph's GL2 profile, which the rasterizer is written against.
 set(osg_OPENGL_PROFILE GL2)
+# Qt 6.11's Cocoa platform plugin (QCocoaScreen) calls what macOS 15 removed, and its CMake refuses a target past 14.
+if(PORT MATCHES "^qt")
+    set(VCPKG_OSX_DEPLOYMENT_TARGET 14.0)
+endif()
