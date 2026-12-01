@@ -129,9 +129,9 @@ osg::Vec3f CSVRender::InstanceMode::getSelectionCenter(const std::vector<osg::re
     osg::Vec3f center = osg::Vec3f(0, 0, 0);
     std::int32_t objectCount = 0;
 
-    for (const auto& entry : selection)
+    for (const auto& selectedTag : selection)
     {
-        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(entry.get()))
+        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(selectedTag.get()))
         {
             const ESM::Position& position = objectTag->mObject->getPosition();
             center += osg::Vec3f(position.pos[0], position.pos[1], position.pos[2]);
@@ -566,9 +566,9 @@ bool CSVRender::InstanceMode::primaryEditStartDrag(const QPoint& pos)
 
     mObjectsAtDragStart.clear();
 
-    for (auto& entry : selection)
+    for (auto& selectedTag : selection)
     {
-        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(entry.get()))
+        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(selectedTag.get()))
         {
             if (mSubModeId == "move")
             {
@@ -646,9 +646,9 @@ bool CSVRender::InstanceMode::secondaryEditStartDrag(const QPoint& pos)
 
     mObjectsAtDragStart.clear();
 
-    for (auto& entry : selection)
+    for (auto& selectedTag : selection)
     {
-        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(entry.get()))
+        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(selectedTag.get()))
         {
             if (mSubModeId == "move")
             {
@@ -1047,9 +1047,9 @@ void CSVRender::InstanceMode::dragCompleted(const QPoint& pos)
     CSMWorld::CommandMacro macro(undoStack, description);
 
     // Is this even supposed to be here?
-    for (auto& entry : selection)
+    for (auto& selectedTag : selection)
     {
-        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(entry.get()))
+        if (auto* objectTag = dynamic_cast<CSVRender::ObjectTag*>(selectedTag.get()))
         {
             if (mDragMode == DragMode_Rotate_Snap)
             {
@@ -1186,8 +1186,7 @@ void CSVRender::InstanceMode::dropEvent(QDropEvent* event)
 
         std::string cellId = getWorldspaceWidget().getCellId(hit.worldPos);
 
-        CSMWorld::IdTree& cellTable
-            = dynamic_cast<CSMWorld::IdTree&>(*document.getData().getTableModel(CSMWorld::UniversalId::Type_Cells));
+        auto& cellTable = document.getData().getTableModel<CSMWorld::IdTree>(CSMWorld::UniversalId::Type_Cells);
 
         const bool noCell = document.getData().getCells().searchId(ESM::RefId::stringRefId(cellId)) == -1;
 
@@ -1244,8 +1243,8 @@ void CSVRender::InstanceMode::dropEvent(QDropEvent* event)
 
         std::vector<CSMWorld::UniversalId> ids = mime->getData();
 
-        for (const auto& id : ids)
-            if (mime->isReferencable(id.getType()))
+        for (const auto& universalId : ids)
+            if (mime->isReferencable(universalId.getType()))
             {
                 // create reference
                 std::unique_ptr<CSMWorld::CreateCommand> createCommand(
@@ -1260,7 +1259,7 @@ void CSVRender::InstanceMode::dropEvent(QDropEvent* event)
                 createCommand->addValue(
                     referencesTable.findColumnIndex(CSMWorld::Columns::ColumnId_PositionZPos), hit.worldPos.z());
                 createCommand->addValue(referencesTable.findColumnIndex(CSMWorld::Columns::ColumnId_ReferenceableId),
-                    QString::fromUtf8(id.getId().c_str()));
+                    QString::fromUtf8(universalId.getId().c_str()));
 
                 document.getUndoStack().push(createCommand.release());
 
@@ -1298,8 +1297,7 @@ void CSVRender::InstanceMode::deleteSelectedInstances()
         return;
 
     CSMDoc::Document& document = getWorldspaceWidget().getDocument();
-    CSMWorld::IdTable& referencesTable
-        = dynamic_cast<CSMWorld::IdTable&>(*document.getData().getTableModel(CSMWorld::UniversalId::Type_References));
+    auto& referencesTable = document.getData().getTableModel<CSMWorld::IdTable>(CSMWorld::UniversalId::Type_References);
     QUndoStack& undoStack = document.getUndoStack();
 
     CSMWorld::CommandMacro macro(undoStack, "Delete Instances");
@@ -1317,8 +1315,7 @@ void CSVRender::InstanceMode::cloneSelectedInstances()
         return;
 
     CSMDoc::Document& document = getWorldspaceWidget().getDocument();
-    CSMWorld::IdTable& referencesTable
-        = dynamic_cast<CSMWorld::IdTable&>(*document.getData().getTableModel(CSMWorld::UniversalId::Type_References));
+    auto& referencesTable = document.getData().getTableModel<CSMWorld::IdTable>(CSMWorld::UniversalId::Type_References);
     QUndoStack& undoStack = document.getUndoStack();
 
     CSMWorld::CommandMacro macro(undoStack, "Clone Instances");

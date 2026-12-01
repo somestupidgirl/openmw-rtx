@@ -37,6 +37,8 @@ target_sources(
         rtx/frame/camera.cpp
         rtx/frame/framepast.cpp
         rtx/frame/framesampling.cpp
+        rtx/frame/historylength.cpp
+        rtx/frame/lampchanges.cpp
         rtx/frame/reconstruction.cpp
         rtx/frame/specularalbedo.cpp
         rtx/frame/spritelistsize.cpp
@@ -97,6 +99,7 @@ target_sources(
         rtx/scene/lightgrid.cpp
         rtx/scene/mesharrivals.cpp
         rtx/scene/packedstreams.cpp
+        rtx/scene/placementkey.cpp
         rtx/scene/refusals.cpp
         rtx/scene/scenedesc.cpp
         rtx/scene/textureasks.cpp
@@ -268,6 +271,7 @@ elseif(LINUX)
             platform/filelinux.cpp
             platform/gpulinux.cpp
             platform/kernelfilelinux.cpp
+            platform/processholdlinux.cpp
             platform/processlinux.cpp
             platform/wholefilelinux.cpp
             rtxtool/instruments/amdgpulinux.cpp

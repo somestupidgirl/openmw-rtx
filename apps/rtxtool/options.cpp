@@ -34,6 +34,7 @@
 #include <components/rtx/frame/reconstruction.hpp>
 #include <components/rtx/frame/surfaceview.hpp>
 #include <components/rtx/frame/upscale.hpp>
+#include <components/rtx/mirror/cells/cellgrid.hpp>
 #include <components/rtx/renderer/renderer.hpp>
 #include <components/rtx/shaders/look.h>
 #include <components/rtx/world/frameworld.hpp>
@@ -109,6 +110,10 @@ namespace RtxTool
                 [](const Value& value, Request& request) { request.mFilters.mDualMotion = value.as<bool>(); } },
             { "antifirefly",
                 [](const Value& value, Request& request) { request.mFilters.mAntiFirefly = value.as<bool>(); } },
+            { "lamp-motion",
+                [](const Value& value, Request& request) { request.mFilters.mLampMotion = value.as<bool>(); } },
+            { "history-seconds",
+                [](const Value& value, Request& request) { request.mFilters.mHistorySeconds = value.as<float>(); } },
         } };
 
         constexpr bool readsEverySwitch()
@@ -604,6 +609,19 @@ namespace RtxTool
                         "A/B",
                 Rtx::Shaders::ACCUMULATE_FIREFLY_CEILING, Rtx::Shaders::ACCUMULATE_RING_FRAMES));
 
+        option(sFramed, "lamp-motion",
+            bpo::value<bool>()
+                ->default_value(byDefault.mSetup.mRun.mProfile.mReconstruction.mFilters.mLampMotion)
+                ->implicit_value(true),
+            "drop the denoiser's history of the bounce where a lamp that moved, came or went changed the light, so "
+            "the bounce follows a lamp carried through a room and is not dragged behind it. Off is the A/B");
+
+        option(sFramed, "history-seconds",
+            number(atLeast(0.0f, true))
+                ->default_value(byDefault.mSetup.mRun.mProfile.mReconstruction.mFilters.mHistorySeconds),
+            "the longest history the denoiser keeps of the bounce, in seconds of the frames' own clock, a frame with "
+            "no clock taken at a sixtieth");
+
         option(sFramed, "level-epsilon", number(anyNumber<float>())->default_value(0.0f),
             "levels added to the texture level bias past the ratio the upscaler sets, negative for "
             "sharper. Nought is the ratio alone, and off the upscaler nothing is biased");
@@ -709,12 +727,13 @@ namespace RtxTool
             "and white stay. Not given, `settings-default.cfg`'s `[Video] gamma`, which is one and "
             "leaves the picture as the curve wrote it, or the player's own under `view`");
 
-        option(sFramed, "distant-cells", number(between(0.0f, 10.0f)),
+        option(sFramed, "distant-cells", number(between(0.0f, Rtx::LandReach::sMostCells)),
             "how far out the cell ring stands ground and statics, in cells. Outside the active grid "
             "a cell's layer stack is flattened into one baked texture, so this is also how many "
             "cells that path is reached for. Zero hands `viewing distance` back the decision, which "
-            "is 7168 against a cell of 8192 and so barely leaves the active grid. Not given, "
-            "`settings-default.cfg`'s `[RTX] distant land cells`, or the player's own under `view`");
+            "is 7168 against a cell of 8192 and so barely leaves the active grid. Not given, the suite's "
+            "`reach` where it names one, else `settings-default.cfg`'s `[RTX] distant land cells`, or the "
+            "player's own under `view`");
 
         option({ Verb::Shot, Verb::Bench }, "against", bpo::value<std::string>()->default_value(""),
             "what to subtract this run from: the directory a previous `shot` or `bench --out` wrote, "

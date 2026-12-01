@@ -387,7 +387,7 @@ namespace Rtx::Testing
                     const MaterialIndex shell = scene.addMaterial(Material{ .mDiffuse = texture,
                         .mOpacity = 0.5f,
                         .mAlphaMode = AlphaMode::Blend,
-                        .mDiffuseNeverSolid = true });
+                        .mDiffuseAlpha = DiffuseAlpha::NeverSolid });
                     addQuad(scene, uprightQuadAt(60.0f, 400.0f), shell);
                 }
 
@@ -466,7 +466,7 @@ namespace Rtx::Testing
                             .mDiffuseColour = osg::Vec3f(0.0f, 1.0f, 0.0f),
                             .mOpacity = 0.5f,
                             .mAlphaMode = AlphaMode::Blend,
-                            .mDiffuseNeverSolid = true }));
+                            .mDiffuseAlpha = DiffuseAlpha::NeverSolid }));
                 }
 
                 const Frame frame = shoot(scene, textures, camera, size, Shot{ .mLoss = HistoryLoss::Cut });
@@ -493,6 +493,67 @@ namespace Rtx::Testing
             const float green = shellWeight / (spriteWeight + shellWeight) * joint / (1.0f - shell.mThrough);
             EXPECT_NEAR(both.mRed / sprites.mRed, red, 1e-3f) << "the sprites were weighed by their coverage";
             EXPECT_NEAR(both.mGreen / shell.mGreen, green, 1e-3f) << "the shell was weighed by its coverage";
+        }
+
+        /// A tile walked unbinned draws to the bit what its run draws, as `SpriteListSize` promises: it walks the
+        /// medium as well (`presenceAt`), which finds nothing here, and `mergedPuffs` hands the sprites' layer
+        /// back whole. A test starts with its bins sized from nothing (`RendererTest::SetUp`), one for each frame
+        /// in flight, and a bin's list is given only a share of the tiles until its first report: of three
+        /// frames, the first two walk every sprite and the third the tiles' runs. Six puffs of six alphas and
+        /// colours over nine tiles come to less than the one entry that share gives
+        /// (`SpriteListSize::sFloorShare`), so every tile of the first two is unbinned, which each frame's list is
+        /// read back to show.
+        TEST_F(RtxVisibilityTest, aTileWalkedUnbinnedDrawsWhatItsRunDraws)
+        {
+            SceneIdentities identities;
+            constexpr std::uint32_t size = 33;
+            constexpr std::array<std::uint8_t, 4> white{ 255, 255, 255, 255 };
+            const std::array<TextureData, 1> textures{ describeTexel(white) };
+
+            SceneDesc scene(identities);
+            const TextureIndex cut = scene.textures().add(VFS::Path::NormalizedView("white.dds"));
+            // Two rows of three, their alphas from 0.3 to 0.9 and each of another colour.
+            std::array<Sprite, 6> puffs{};
+            for (std::size_t at = 0; at < puffs.size(); ++at)
+            {
+                const auto step = static_cast<float>(at);
+                puffs[at] = Sprite{ .mPosition
+                    = osg::Vec3f(100.0f * static_cast<float>(at % 3) - 100.0f, 300.0f, at < 3 ? -60.0f : 60.0f),
+                    .mRadius = 30.0f,
+                    .mColour = osg::Vec3f(1.0f - 0.15f * step, 0.2f + 0.13f * step, 0.9f - 0.11f * step),
+                    .mAlpha = 0.3f + 0.12f * step };
+            }
+            scene.addEmitter(puffs, EmitterSpec{ .mTexture = cut, .mBlend = BlendKind::Over });
+
+            Shaders::VisibilityConstants camera = Testing::makeCameraAlong(
+                osg::Vec3f(0.0f, 0.0f, 0.0f), osg::Vec3f(0.0f, 1.0f, 0.0f), 60.0f, size, size, 100000.0f);
+            camera.mSkyHorizon = osg::Vec3f();
+            camera.mSkyZenith = osg::Vec3f();
+            camera.mAmbientFromSky = 0.0f;
+            camera.mAmbient = osg::Vec3f();
+            camera.mSun = Shaders::sunSource(osg::Vec3f(0.0f, 0.0f, 1.0f), osg::Vec3f(4.0f, 4.0f, 4.0f));
+
+            // How many of the frame's tiles its bin left unbinned: the end word of each carries the flag.
+            const std::size_t tiles = Shaders::spriteTilesIn(size, size);
+            std::vector<std::uint32_t> list;
+            const auto unbinned = [&] {
+                mProbe.readSpriteTileList(list);
+                std::size_t count = 0;
+                for (std::size_t tile = 0; tile < tiles; ++tile)
+                    count += (list.at(tile + 1) & Shaders::SPRITE_TILE_UNBINNED) != 0 ? 1 : 0;
+                return count;
+            };
+
+            const Frame first = shoot(scene, textures, camera, size);
+            ASSERT_EQ(unbinned(), tiles) << "the first frame's bin had room for a run";
+            const Frame second = shoot(scene, textures, camera, size);
+            ASSERT_EQ(unbinned(), tiles) << "the second frame's bin had room for a run";
+            const Frame third = shoot(scene, textures, camera, size);
+            ASSERT_EQ(unbinned(), 0u) << "the third frame's bin was sized by no report";
+
+            ASSERT_GT(first.mean(), 0.0f) << "the puffs were not drawn";
+            EXPECT_EQ(second.mRadiance, first.mRadiance) << "two frames that walk every sprite";
+            EXPECT_EQ(third.mRadiance, first.mRadiance) << "a tile walked unbinned moved from its run";
         }
 
         /// An unbinned walk that steps past a missed emitter's run draws the emitter after it whole. One
@@ -676,7 +737,7 @@ namespace Rtx::Testing
                     scene.addMaterial(Material{ .mDiffuse = texture,
                         .mOpacity = 0.5f,
                         .mAlphaMode = AlphaMode::Blend,
-                        .mDiffuseNeverSolid = true }));
+                        .mDiffuseAlpha = DiffuseAlpha::NeverSolid }));
 
                 return shoot(scene, textures, camera, size, Shot{ .mLoss = HistoryLoss::Cut }).at(centre);
             };
@@ -860,7 +921,7 @@ namespace Rtx::Testing
                         scene.addMaterial(Material{ .mDiffuse = cut,
                             .mOpacity = 0.5f,
                             .mAlphaMode = AlphaMode::Blend,
-                            .mDiffuseNeverSolid = true }));
+                            .mDiffuseAlpha = DiffuseAlpha::NeverSolid }));
                 }
                 else
                 {
@@ -1047,10 +1108,10 @@ namespace Rtx::Testing
         }
 
         /// Two flames in one place add less than twice one, because a flame absorbs what it emits. A texel of
-        /// alpha `128/255 = 0.50196` adds that share of `SUNLIT_WHITE` on its own; two of them screen,
-        /// `1 - 0.49804^2 = 0.75196` of it, where a sum would reach `1.00392`: the smooth form of the limit the
-        /// original's framebuffer clamped at one. Under `ONE, ONE` the same texel adds whole, its alpha unread,
-        /// as a surface that adds whole does: all of `SUNLIT_WHITE` the walk lets one sprite hide,
+        /// alpha `128/255 = 0.50196` adds that share of what the eye sees the original's one as (`shownWhite`) on its
+        /// own; two of them screen, `1 - 0.49804^2 = 0.75196` of it, where a sum would reach `1.00392`: the smooth
+        /// form of the limit the original's framebuffer clamped at one. Under `ONE, ONE` the same texel adds whole,
+        /// its alpha unread, as a surface that adds whole does: all of it the walk lets one sprite hide,
         /// `SPRITE_ALPHA_LIMIT` of it, where `SRC_ALPHA, ONE` adds half.
         TEST_F(RtxVisibilityTest, flamesSaturateWhereTheOriginalClamped)
         {
@@ -1083,10 +1144,10 @@ namespace Rtx::Testing
                 return frame.at(centre);
             };
 
-            EXPECT_NEAR(glowing(1), Shaders::SUNLIT_WHITE * sHalfAlpha, 0.01f) << "one adds what it painted";
-            EXPECT_NEAR(glowing(2), Shaders::SUNLIT_WHITE * (1.0f - (1.0f - sHalfAlpha) * (1.0f - sHalfAlpha)), 0.01f)
+            EXPECT_NEAR(glowing(1), shownWhite() * sHalfAlpha, 0.01f) << "one adds what it painted";
+            EXPECT_NEAR(glowing(2), shownWhite() * (1.0f - (1.0f - sHalfAlpha) * (1.0f - sHalfAlpha)), 0.01f)
                 << "two screen rather than sum";
-            EXPECT_NEAR(glowing(1, BlendKind::AddWhole), Shaders::SUNLIT_WHITE * Shaders::SPRITE_ALPHA_LIMIT, 1e-4f)
+            EXPECT_NEAR(glowing(1, BlendKind::AddWhole), shownWhite() * Shaders::SPRITE_ALPHA_LIMIT, 1e-4f)
                 << "a flame that adds whole read its texture's alpha";
         }
 

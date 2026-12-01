@@ -118,10 +118,12 @@ SkyTerm joinedTerms(SkyTerm first, SkyTerm second, float scale)
 /// (`docs/research/2026-11-15-radv-wave-tiers.md`).
 struct GatherRays
 {
-    /// Where the sky's rays leave from, the shaded point lifted toward the drawn source (`liftedToward`), and the step
-    /// off the triangle the point stands on (`stepOf`). A stage's held lamps leave from their reservoirs' points
-    /// (`Reservoir::mFrom`), each lifted toward its lamp; a path end's from this one (`pathEndLightOf`).
-    vec3 mLeaving;
+    /// The shaded point, its lift (`Surface::mLift`) and the step off the triangle it stands on (`stepOf`), which a
+    /// ray toward each source leaves from (`gatherLeaving`). **The lift whole and not a point a source**: the sky's and
+    /// each held lamp's lifted point held through a stage's traversals took `direct` a tier of registers up on AMD's
+    /// drivers (`docs/research/2026-11-24-direct-registers.md`).
+    vec3 mAt;
+    vec3 mLift;
     vec3 mStep;
 
     /// The sky's drawn source (`skySourceAt`), the sun where none was drawn; whether its passage is asked at all;
@@ -134,6 +136,25 @@ struct GatherRays
     /// the tile's.
     uint mSequence;
 };
+
+/// Where a ray of `rays` toward `towards`, of any length, leaves from: the shaded point lifted toward it
+/// (`liftedToward`).
+vec3 gatherLeaving(GatherRays rays, vec3 towards)
+{
+    return liftedToward(rays.mAt, rays.mLift, rays.mStep, towards);
+}
+
+/// Where the sky's rays of `rays` leave from: lifted toward its drawn source.
+vec3 skyLeaving(GatherRays rays)
+{
+    return gatherLeaving(rays, skySourceAt(rays.mSkyPicked).mDirection);
+}
+
+/// Where the ray of `rays` toward the lamp at `row` of the light table leaves from: lifted toward the lamp.
+vec3 lampLeaving(GatherRays rays, uint row)
+{
+    return gatherLeaving(rays, lightAt(row).mPosition - rays.mAt);
+}
 
 /// The *direct* light arriving at a point and turning back out of it: per unit albedo for the diffuse half,
 /// and whole for the specular.
@@ -219,7 +240,7 @@ GatherRun gatherRunOf(uint key, uint lamps, uint path, bool split, bool blue)
     run.mListed = noLamps();
     run.mListedStretch = 1.0;
     run.mFootprint = 0.0;
-    run.mRays = GatherRays(vec3(0.0), vec3(0.0), SKY_SOURCE_SUN, false, false, 0u);
+    run.mRays = GatherRays(vec3(0.0), vec3(0.0), vec3(0.0), SKY_SOURCE_SUN, false, false, 0u);
     return run;
 }
 
@@ -268,9 +289,9 @@ void startGather(inout GatherRun run, Surface surface, Gloss gloss, uvec2 pixel,
     // Only the shadow rays leave from the surface the normals describe (`Surface::mLift`), lifted toward each
     // source by how near it stands to the facet's terminator (`liftedToward`): what a light delivers is weighed
     // at the point shaded, the one the eye sees.
-    const vec3 step = stepOf(surface);
-    run.mRays.mLeaving = position;
-    run.mRays.mStep = step;
+    run.mRays.mAt = position;
+    run.mRays.mLift = surface.mLift;
+    run.mRays.mStep = stepOf(surface);
     run.mRays.mSequence = run.mKey + run.mLamps;
 
     // **The eye's own split hit takes its draws from the tile**, the pick here (`STREAM_SKY_PICK`) and its rays'
@@ -301,13 +322,13 @@ void startGather(inout GatherRun run, Surface surface, Gloss gloss, uvec2 pixel,
         weighLampStrata(listed, kept, state, position, facing, INV_PI, gloss, surface.mLampLit, list);
     else
         weighLamps(kept, state, position, facing, INV_PI, gloss, surface.mLampLit, frame.mLampCandidates);
-    // Each held lamp's row read only where one was held: a picture no lamp lights may have no row.
+    // The held lamp's point where a path end's ray leaves from (`pathEndLightOf`), made here and not there: made
+    // past the sky's terms, it took NVIDIA's landing from 384 bytes of shared memory to 1152. A stage's strata lift
+    // theirs at their turns (`heldLampRay`). Its row read only where one was held: a picture no lamp lights may
+    // have no row.
     kept.mFrom = position;
-    listed.mFrom = position;
     if (kept.mWeight > 0.0)
-        kept.mFrom = liftedToward(position, surface.mLift, step, lightAt(kept.mLamp).mPosition - position);
-    if (listed.mWeight > 0.0)
-        listed.mFrom = liftedToward(position, surface.mLift, step, lightAt(listed.mLamp).mPosition - position);
+        kept.mFrom = lampLeaving(run.mRays, kept.mLamp);
     run.mKept = kept;
     run.mListed = listed;
 
@@ -360,8 +381,6 @@ void startGather(inout GatherRun run, Surface surface, Gloss gloss, uvec2 pixel,
         // The pick's index is the source's id: `pickByWeight` was handed the three in their ids' order.
         run.mRays.mSkyPicked = pick.mIndex;
         run.mRays.mSkyAsked = true;
-        run.mRays.mLeaving
-            = liftedToward(position, surface.mLift, step, skySourceAt(pick.mIndex).mDirection);
         run.mRays.mSkyNearest = split && !drawnAmong(picked.mLight.mWeight, skyWeight);
 
         // **Each source's term whole, as the lamps' unshadowed sum is**: split, every source with a weight
@@ -392,31 +411,33 @@ void startGather(inout GatherRun run, Surface surface, Gloss gloss, uvec2 pixel,
     run.mFootprint = surface.mFootprint;
 }
 
-/// The sky's path to where `rays` leave from, bent at the water (`bentPathAt`).
-BentPath skyBentPath(GatherRays rays)
+/// The sky's path to `from`, where its rays leave, bent at the water (`bentPathAt`).
+BentPath skyBentPath(GatherRays rays, vec3 from)
 {
-    return bentPathAt(rays.mLeaving, sunUnderWater(skySourceAt(rays.mSkyPicked).mDirection));
+    return bentPathAt(from, sunUnderWater(skySourceAt(rays.mSkyPicked).mDirection));
 }
 
-/// A leg of the sky's passage of `rays`, asked at its turn: the first, or the one over the water (`over`), as
-/// `SkyPassageRun` asks them. None where the gather asked no sky.
+/// A leg of the sky's passage of `rays` from `from`, asked at its turn: the first, or the one over the water
+/// (`over`), as `SkyPassageRun` asks them. None where the gather asked no sky.
 ///
+/// @param from where the sky's rays leave: `skyLeaving`, or the one start a path end's rays share
+///        (`PathEndRays::mLeaving`).
 /// @param draw the gather's pair on the sky's disc (`GatherDraws::mSun`).
-RayAsk skyLegAsk(GatherRays rays, vec2 draw, bool over)
+RayAsk skyLegAsk(GatherRays rays, vec3 from, vec2 draw, bool over)
 {
     if (!rays.mSkyAsked)
         return noRay();
 
     const SkyPassageRun passage = skyPassageRunOf(
-        skySourceAt(rays.mSkyPicked), rays.mLeaving, rays.mStep, skyBentPath(rays), draw, rays.mSkyNearest);
+        skySourceAt(rays.mSkyPicked), from, rays.mStep, skyBentPath(rays, from), draw, rays.mSkyNearest);
     return over ? skyPassageOverAsk(passage) : skyPassageFirstAsk(passage);
 }
 
-/// The sky's passage of `rays` once its legs answered `first` and `over`: joined where it is bent at the water
-/// (`joinedPassage`), and the one leg's where it is not.
-Passage skyLegsJoined(GatherRays rays, Passage first, Passage over)
+/// The sky's passage of `rays` from `from` once its legs answered `first` and `over`: joined where it is bent at
+/// the water (`joinedPassage`), and the one leg's where it is not.
+Passage skyLegsJoined(GatherRays rays, vec3 from, Passage first, Passage over)
 {
-    const BentPath bent = skyBentPath(rays);
+    const BentPath bent = skyBentPath(rays, from);
     return rays.mSkyAsked && bent.mDepth > 0.0
         ? joinedPassage(first, over, bent.mPath, skySourceAt(rays.mSkyPicked).mLimb)
         : first;
@@ -480,10 +501,20 @@ vec3 occludedAlbedo(Surface surface, vec3 albedo)
     if (!HAS_MAPS)
         return albedo;
 
-    const float open = surface.mOcclusion;
-    return albedo
-        * vec3(indirectVisibility(open, albedo.x), indirectVisibility(open, albedo.y),
-            indirectVisibility(open, albedo.z));
+    return albedo * indirectVisibility(surface.mOcclusion, albedo);
+}
+
+/// What the lobe of `surface`, `gloss`, reflects of the indirect light under the occlusion its specular map paints,
+/// per channel: Lagarde's specular occlusion (`specularOcclusion`) through Jimenez's light bounced inside what the
+/// map occludes at the lobe's own reflectance (`indirectVisibility`), as Unity's HDRP takes it
+/// (`GTAOMultiBounce(specularOcclusion, fresnel0)`). One where there is no map.
+vec3 occludedLobe(Surface surface, Gloss gloss)
+{
+    if (!HAS_MAPS)
+        return vec3(1.0);
+
+    return indirectVisibility(
+        specularOcclusion(gloss.mToEyeCosine, surface.mOcclusion, gloss.mAlpha), surface.mSpecular);
 }
 
 /// What Night-Eye's lift adds to a surface, per unit of lift, in display values: its ambient albedo
@@ -494,19 +525,24 @@ vec3 liftOf(Surface surface)
     return encodeSrgb(surface.mAmbientAlbedo);
 }
 
-/// What an ordinary lit surface sends back along the ray that found it. **One statement of what a diffuse
-/// surface does with light, used at every depth** — writing it twice is how two would come to disagree.
+/// What `surface` sends of its own along the ray that found it, whatever lights it: its glow, its emissive map's,
+/// and its sheet. **One statement, at the scale its reader takes the original's one at.**
 ///
-/// @param diffuse what reaches the diffuse half, per unit albedo: the lights `GatherRun` found and what
-///        arrives from everything that is not a light — `pathEnd` at the hit a hemisphere found — or
-///        whichever part of that the caller has not handed to a filter.
-/// @param specular what the lobe reflects toward the eye, whole.
-vec3 litSurface(Surface surface, vec3 diffuse, vec3 specular)
+/// @param white,sheetWhite the radiance the original's one is worth in the glows and in the sheet: the eye's
+///        (`shownWhite`) in both, and a bounce's (`landingLightOf`).
+vec3 glowOf(Surface surface, float white, float sheetWhite)
 {
     // The emissive colour joins the light rather than the albedo, which is where the original engine puts
     // it: it sums the term with the diffuse and ambient light and multiplies the whole by the texture
     // (`files/shaders/compatibility/objects.frag:232`).
-    return surface.mAlbedo * (diffuse + surface.mEmissiveColour * EMISSIVE_INTENSITY) + surface.mEmitted + specular;
+    return (surface.mAlbedo * surface.mEmissiveColour + surface.mEmitted) * white + surface.mSheetAdded * sheetWhite;
+}
+
+/// What the eye sees `surface` send of its own (`glowOf`), at `SHOWN_WHITE`'s whatever the exposure.
+vec3 seenGlowOf(Surface surface)
+{
+    const float white = shownWhite();
+    return glowOf(surface, white, white);
 }
 
 /// What a surface sends back, with the shadowed sources kept apart: `CHANNEL_SHADOWED`'s and
@@ -646,7 +682,7 @@ float ambientAnswered(AmbientRay ray, RayAnswer answered)
 /// What a see-through layer sends back, in the pieces the pane filter takes apart.
 struct SeenPane
 {
-    /// What it glows with, which nothing drew: `litSurface` with no light arriving.
+    /// What it glows with, which nothing drew: `seenGlowOf`.
     vec3 mGlow;
 
     /// What a path end drew for it, whole — `GatherRun`'s diffuse half by the albedo, and `pathEnd` under
@@ -667,6 +703,11 @@ struct PathEndRays
     RayAsk mAmbient;
     GatherRays mGather;
     uint mLamp;
+
+    /// **One start for both of a path end's rays**, the sky's and the held lamp's, as a second point held through
+    /// their traversals spilled the landing past its ceiling: the one of the two lifted less (`liftedToward`), so
+    /// neither ray leaves past what stands over its facet, and the lamp's where the sky asks none.
+    vec3 mLeaving;
 };
 
 /// What each of a path end's rays let through (`throughAnswered`): the sky's the product of its
@@ -748,6 +789,7 @@ PathEndLight pathEndLightOf(Surface surface, uvec2 pixel, uint lamps, uint indir
     GatherRun gather = gatherRunOf(key, lamps, path, false, false);
     light.mRays.mGather = gather.mRays;
     light.mRays.mLamp = LAMP_LIST_NONE;
+    light.mRays.mLeaving = vec3(0.0);
     float rated = 1.0;
     if (path == PATH_INDIRECT && skyLights())
     {
@@ -780,13 +822,11 @@ PathEndLight pathEndLightOf(Surface surface, uvec2 pixel, uint lamps, uint indir
     light.mLampSpecular = (gloss.mGlossy ? kept.mSpecular * held : vec3(0.0)) * rated;
     light.mRays.mLamp = kept.mWeight > 0.0 ? kept.mLamp : LAMP_LIST_NONE;
 
-    // **One start for both of a path end's rays**, the sky's and the held lamp's, as a second point held through
-    // their traversals spilled the landing past its ceiling: the one of the two lifted less (`liftedToward`), so
-    // neither ray leaves past what stands over its facet, and the lamp's where the sky asks none.
     const vec3 position = surface.mPosition;
-    const vec3 sky = gather.mRays.mLeaving;
-    if (kept.mWeight > 0.0 && (!gather.mRays.mSkyAsked || distance(kept.mFrom, position) < distance(sky, position)))
-        light.mRays.mGather.mLeaving = kept.mFrom;
+    const vec3 sky = gather.mRays.mSkyAsked ? skyLeaving(gather.mRays) : position;
+    const bool lamped
+        = kept.mWeight > 0.0 && (!gather.mRays.mSkyAsked || distance(kept.mFrom, position) < distance(sky, position));
+    light.mRays.mLeaving = lamped ? kept.mFrom : sky;
     return light;
 }
 
@@ -807,11 +847,11 @@ PathEndSeen pathEndSeenOf(PathEndRays rays)
         if (turn == 0u)
             ask = rays.mAmbient;
         else if (turn == 1u)
-            ask = skyLegAsk(rays.mGather, draws.mSun, false);
+            ask = skyLegAsk(rays.mGather, rays.mLeaving, draws.mSun, false);
         else if (turn == 2u)
-            ask = skyLegAsk(rays.mGather, draws.mSun, true);
+            ask = skyLegAsk(rays.mGather, rays.mLeaving, draws.mSun, true);
         else if (rays.mLamp != LAMP_LIST_NONE)
-            ask = lampRowAsk(rays.mLamp, rays.mGather.mLeaving, rays.mGather.mStep, draws.mLamp, false);
+            ask = lampRowAsk(rays.mLamp, rays.mLeaving, rays.mGather.mStep, draws.mLamp, false);
         else
             ask = noRay();
         const float through = throughAnswered(answerAsked(ask));
@@ -834,10 +874,11 @@ PathEndLight paneLightOf(Surface surface, uvec2 pixel, uint layer)
     return light;
 }
 
-/// The layer `light` lit, once its rays let `seen` through.
-SeenPane seenPaneOf(Surface surface, PathEndLight light, PathEndSeen seen)
+/// The layer `light` lit, once its rays let `seen` through, and glowing with `glow` (`seenGlowOf`): taken ahead of
+/// its rays, so the layer's glow is three numbers held through them and not the glows it is made of.
+SeenPane seenPaneOf(Surface surface, vec3 glow, PathEndLight light, PathEndSeen seen)
 {
-    return SeenPane(litSurface(surface, vec3(0.0), vec3(0.0)),
+    return SeenPane(glow,
         surface.mAlbedo * (light.mSkyDiffuse * seen.mSky + light.mLampDiffuse * seen.mLamp)
             + light.mFill * seen.mAmbient,
         light.mSkySpecular * seen.mSky + light.mLampSpecular * seen.mLamp, responseOf(surface, vec3(1.0)));
@@ -930,6 +971,10 @@ Arriving escapedArriving(vec3 escaped)
 /// chance `lum(Es) / (lum(Es) + lum(c_diff))`, its specular albedo against its diffuse one, and each half's
 /// sample divided by its own chance, which keeps the sum unbiased.
 ///
+/// **The lobe's sample under the map's occlusion** (`occludedLobe`), since what it brings back is indirect light,
+/// which the relief no ray meets shuts as it shuts the diffuse half's. The chance stays the open lobe's, so an
+/// occluded surface draws the paths an open one draws.
+///
 /// **Both directions are drawn and the chance selects one.** Which half is a coin per lane, so a branch on
 /// it would run both halves in nearly every warp; the select runs each once and jumps nowhere.
 ///
@@ -971,7 +1016,7 @@ BounceDraw bounceDraw(Surface surface, Gloss gloss, float face, uvec2 pixel, Con
         = min(cone.mSpread + ggxConeWidth(gloss.mAlpha, BOUNCE_SPREAD), BOUNCE_SPREAD);
 
     drawn.mTowards = specular ? sampled.mTowards : scattered;
-    drawn.mWeight = specular ? sampled.mWeight / chance : diffuseWeight;
+    drawn.mWeight = specular ? sampled.mWeight * occludedLobe(surface, gloss) / chance : diffuseWeight;
     drawn.mSpecular = specular;
     drawn.mSpread = specular ? lobeSpread : BOUNCE_SPREAD;
 
@@ -1018,20 +1063,17 @@ SolidLook solidLookOf(Surface surface, Gloss gloss)
 /// ray's answer needs**, since they stand through every traversal of the direct stage: how much the stratum's lamps
 /// add as though the held lamp's ray got through, as a luminance, which its ray is weighed by in the lamps'
 /// fraction (`shadowedLamps`); the held lamp's lobe per unit of `specularModulation`, its share in; what the
-/// penumbra is made of — the held lamp's radius stretched as a penumbra on this surface stretches toward it, its
-/// distance, and whether its bit is drawn among its stratum's lamps (`drawnAmong`); and the held lamp's row of the
-/// light table, `LAMP_LIST_NONE` where it held none, which the ray is asked of at its turn (`heldLampRay`).
+/// penumbra is made of — the held lamp's radius stretched as a penumbra on this surface stretches toward it, and
+/// whether its bit is drawn among its stratum's lamps (`drawnAmong`), its distance measured past the rays
+/// (`heldLampDistance`); and the held lamp's row of the light table, `LAMP_LIST_NONE` where it held none, which the ray
+/// is asked of at its turn (`heldLampRay`).
 struct HeldLamps
 {
     float mWeight;
     vec3 mLobe;
     float mStretchedRadius;
-    float mDistance;
     bool mDrawn;
     uint mRow;
-
-    /// Where the held lamp's ray leaves from: its reservoir's point (`Reservoir::mFrom`).
-    vec3 mLeaving;
 };
 
 /// The stratum `kept` weighed on `surface` and its `gloss`: its unshadowed light less its share of what the
@@ -1049,16 +1091,13 @@ HeldLamps heldLampsOf(Reservoir kept, float stretch, vec3 darkening, vec3 unshad
     vec3 lobe = gloss.mGlossy ? kept.mSpecular * heldShare(kept) / specularModulation(gloss) : vec3(0.0);
     lamps.mDrawn = drawnAmong(kept.mWeight, kept.mTotal);
     lamps.mRow = kept.mWeight > 0.0 ? kept.mLamp : LAMP_LIST_NONE;
-    lamps.mLeaving = kept.mFrom;
 
     // The held lamp's row, read only where one was held: a picture no lamp lights may have no row.
     lamps.mStretchedRadius = 0.0;
-    lamps.mDistance = 0.0;
     if (kept.mWeight > 0.0)
     {
         const GpuLight lamp = lightAt(kept.mLamp);
         lamps.mStretchedRadius = lamp.mSourceRadius * stretch;
-        lamps.mDistance = length(lamp.mPosition - kept.mFrom);
 
         // **The relief's own shadow on the stratum's light** (`reliefLit`), whole and not drawn into a bit, so
         // the shadow filter blurs no shadow the size of a texel: the held lamp's over every lamp of its stratum,
@@ -1077,22 +1116,33 @@ HeldLamps heldLampsOf(Reservoir kept, float stretch, vec3 darkening, vec3 unshad
     return lamps;
 }
 
-/// The shadow ray of a stratum's held lamp, from where it leaves (`HeldLamps::mLeaving`) off the triangle `step` stands
-/// for, aimed by the eye's draw `draw` of the tile (`STREAM_LAMP_DISC`, `STREAM_LAMP_DISC_LISTED`): the nearest
-/// occluder's where its lamp carried all of its stratum's light, which the penumbra is made of. None where it held no
-/// lamp.
-RayAsk heldLampRay(HeldLamps lamps, vec3 step, vec2 draw)
+/// The shadow ray of a stratum's held lamp, leaving `rays`' point lifted toward the lamp (`lampLeaving`), aimed by
+/// the eye's draw `draw` of the tile (`STREAM_LAMP_DISC`, `STREAM_LAMP_DISC_LISTED`): the nearest occluder's where its
+/// lamp carried all of its stratum's light, which the penumbra is made of. None where it held no lamp.
+RayAsk heldLampRay(HeldLamps lamps, GatherRays rays, vec2 draw)
 {
-    return lamps.mRow != LAMP_LIST_NONE ? lampRowAsk(lamps.mRow, lamps.mLeaving, step, draw, !lamps.mDrawn) : noRay();
+    if (lamps.mRow == LAMP_LIST_NONE)
+        return noRay();
+
+    return lampRowAsk(lamps.mRow, lampLeaving(rays, lamps.mRow), rays.mStep, draw, !lamps.mDrawn);
+}
+
+/// How far the held lamp of a stratum that holds one stands from where its ray leaves (`heldLampRay`), which its
+/// penumbra is made of. **Measured past the rays and not held through them**, as the ray's start is made at its
+/// turn: the two strata's distances held through the traversals stood in `direct` with the rest
+/// (`docs/research/2026-11-24-direct-registers.md`).
+float heldLampDistance(HeldLamps lamps, GatherRays rays)
+{
+    return length(lightAt(lamps.mRow).mPosition - lampLeaving(rays, lamps.mRow));
 }
 
 /// A stratum's penumbra once its ray answered `passage`, in `footprint`s, as `seenSolidOf` counts each: the whole
 /// reach where its bit was drawn among its lamps or its ray crossed a translucent surface, and clear where it
 /// lights nothing.
-float strataPenumbra(HeldLamps lamps, Passage passage, float footprint)
+float strataPenumbra(HeldLamps lamps, GatherRays rays, Passage passage, float footprint)
 {
     const float radius = lamps.mRow != LAMP_LIST_NONE
-        ? lampPenumbra(lamps.mStretchedRadius, lamps.mDistance, passage.mOccluder)
+        ? lampPenumbra(lamps.mStretchedRadius, heldLampDistance(lamps, rays), passage.mOccluder)
         : SHADOW_PENUMBRA_CLEAR;
     return lamps.mWeight > 0.0 ? penumbraIn(lamps.mDrawn || passage.mThrough < 1.0, radius, footprint)
                                : SHADOW_PENUMBRA_CLEAR;
@@ -1109,14 +1159,15 @@ float widerPenumbra(float one, float other)
 /// stratum's ray's open half times what its translucent surfaces let through, by its stratum's share of the light.
 /// The ratio estimator a stratum, summed, which is an estimate of the same share of the same light whatever the list
 /// put in each stratum (`CHANNEL_LAMPED_SHARE`), and all of it where no lamp lights the surface.
-Shadowed shadowedLamps(
-    vec3 light, HeldLamps rest, Passage restPassage, HeldLamps listed, Passage listedPassage, float footprint)
+Shadowed shadowedLamps(vec3 light, HeldLamps rest, Passage restPassage, HeldLamps listed, Passage listedPassage,
+    GatherRays rays, float footprint)
 {
     const float whole = rest.mWeight + listed.mWeight;
     const float seen = rest.mWeight * (restPassage.mOpen * restPassage.mThrough)
         + listed.mWeight * (listedPassage.mOpen * listedPassage.mThrough);
     return Shadowed(light, whole > 0.0 ? min(seen / whole, 1.0) : 1.0,
-        widerPenumbra(strataPenumbra(rest, restPassage, footprint), strataPenumbra(listed, listedPassage, footprint)));
+        widerPenumbra(strataPenumbra(rest, rays, restPassage, footprint),
+            strataPenumbra(listed, rays, listedPassage, footprint)));
 }
 
 /// The row of the lamp a stratum's ray reached, as the lists' pass takes it (`STAGE_LAMPS_SEEN`), or `LAMP_LIST_NONE`
@@ -1183,7 +1234,7 @@ SolidLight solidLightOf(Surface surface, uvec2 pixel, LampList list)
     light.mRays = gather.mRays;
     // **Split, every lamp's light as though its ray got through, and each stratum's held lamp's bit**: Heitz et
     // al. 2018's ratio estimator a stratum, the unshadowed light exact and only its visibility drawn.
-    light.mRest = litSurface(surface, vec3(0.0), vec3(0.0));
+    light.mRest = seenGlowOf(surface);
     light.mSky = surface.mAlbedo * gather.mSkyDiffuse + gather.mSkySpecular;
     const vec3 unshadowed = gather.mKept.mUnshadowed + gather.mListed.mUnshadowed;
     vec3 restLight;
@@ -1231,7 +1282,7 @@ SeenSolid seenSolidOf(SolidLight light, uvec2 pixel, Passage sky, Passage lamp, 
     seen.mLight = SplitLight(light.mRest,
         Shadowed(light.mSky, sky.mOpen * (skyPassed ? 1.0 : 0.0),
             penumbraIn(light.mSkyDrawn || sky.mThrough < 1.0, skyRadius, light.mFootprint)),
-        shadowedLamps(light.mLamps, light.mRestLamps, lamp, light.mListedLamps, listed, light.mFootprint));
+        shadowedLamps(light.mLamps, light.mRestLamps, lamp, light.mListedLamps, listed, light.mRays, light.mFootprint));
     seen.mSpecular = lampLobe(light.mRestLamps, lamp) + lampLobe(light.mListedLamps, listed);
     seen.mRoughness = light.mRoughness;
     return seen;
@@ -1368,6 +1419,9 @@ struct LandingLight
 };
 
 /// @param landing the bounce's landing (`storedLandingOf`), its normal map unread.
+///
+/// **Its glow at the scene's own scale, whatever the exposure** (`SHOWN_WHITE` says why): `EMISSIVE_INTENSITY`, a
+/// pane's `LAYER_GLOW_INTENSITY`, and a sheet `SUNLIT_WHITE`.
 /// @param lobe whether the lobe drew the bounce (`BounceDraw::mSpecular`).
 /// @param weight what light arriving along the bounce is worth (`StoredBounce::mWeight`).
 /// @param seeds the sequences the landing draws from, its ray's (`bounceSeedsAt`).
@@ -1375,16 +1429,19 @@ LandingLight landingLightOf(Surface landing, bool lobe, uvec2 pixel, vec3 weight
 {
     const bool lampBody = (instanceAt(landing.mInstance).mClass & INSTANCE_LAMP_BODY) != 0u;
     const float keep = lampBody ? 0.0 : 1.0;
-    landing.mEmissiveColour *= keep;
-    landing.mEmitted *= keep;
 
     // **Its glow whole in what it emits, off its own albedo, and its light off its lobe made diffuse**
     // (`lobeAsDiffuse`): a landing is no picture, and its lobe held the landing's stage a tier of registers up
     // with a scene's maps on (`docs/research/2026-11-19-one-kernel-registers.md`). The glow taken here and not
     // past the light, which held it through the gather and took the landing's stage on a high-end NVIDIA laptop
     // GPU from 384 bytes of shared memory to 1408.
-    landing.mEmitted = litSurface(landing, vec3(0.0), vec3(0.0));
+    //
+    // **A pane glows at a layer's scale** (`LAYER_GLOW_INTENSITY`), by its material and not by a texel or a fade, so
+    // a glow does not jump where an actor starts to fade.
+    const bool pane = isTranslucent(materialAt(instanceAt(landing.mInstance).mMaterial));
+    landing.mEmitted = keep * glowOf(landing, pane ? LAYER_GLOW_INTENSITY : EMISSIVE_INTENSITY, SUNLIT_WHITE);
     landing.mEmissiveColour = vec3(0.0);
+    landing.mSheetAdded = vec3(0.0);
     landing = lobeAsDiffuse(landing);
 
     PathEndLight end

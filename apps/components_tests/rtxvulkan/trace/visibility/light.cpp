@@ -195,9 +195,10 @@ namespace Rtx::Testing
                 << "a pane that stops nothing is a pane that is not there";
         }
 
-        /// A blend that is all there is a pane where its texture never reaches solid, and a cut where it is a
-        /// mask: the Imperial lantern's glass is a material of opacity one over a texture whose alpha never
-        /// reaches half. The pane above, black, at an opacity of one, wears a texture of alpha 128 everywhere.
+        /// A blend that is all there is a pane where its texture never reaches solid or a cut misstates much of it
+        /// (`DiffuseAlpha::Translucent`), and a cut where it is a mask: the Imperial lantern's glass is a material of
+        /// opacity one over a texture whose alpha never reaches half. The pane above, black, at an opacity of one,
+        /// wears a texture of alpha 128 everywhere.
         ///
         /// As a pane it lets 1 - 128/255 = 0.49804 of the wall through. The wall is 153, which is 0.31831 in
         /// light, so the pixel is 0.15853, which encodes to 110.86, the 111 the half pane above lands on. Read
@@ -206,6 +207,14 @@ namespace Rtx::Testing
         /// A mask's texel under the cut is nothing to a light ray, which keeps the cut: at an alpha of 64 no
         /// ray to the sun is stopped anywhere, where the eye meets it a quarter of the time
         /// (`aCutoutStopsARayOnItsMaskAndLetsItThroughTheHoles`).
+        ///
+        /// **A test of the content's own only takes texels away**, as `objects.frag` discards what fails it and
+        /// blends the rest. The pane under `GREATER` nought, a Dunmer Lanterns Replacer glow card's, is the same
+        /// pane, where the test was the cut and drew it whole and black; under a test over its alpha it is gone.
+        /// And the eye meets no texel of a mask the test drops: at an alpha of 115 under `GREATER` 120/255 the
+        /// frame is the one a mask of nought draws, to the byte, where with no test the eye meets it by its
+        /// alpha; and none standing on the test's reference, 120, which `GREATER` drops and the floor's draw
+        /// would otherwise land on with the chance of the floor.
         TEST_F(RtxVisibilityTest, aBlendIsAPaneWhereItsTextureNeverClosesAndACutWhereItIsAMask)
         {
             SceneIdentities identities;
@@ -217,29 +226,61 @@ namespace Rtx::Testing
             Testing::paintFlat(texture, 2, glass, "soft glass");
             const std::span<const TextureData> textures(&texture.mData, 1);
 
-            const auto render = [&](bool neverSolid, std::span<const TextureData> painted) {
+            const auto shootPane = [&](DiffuseAlpha alpha, std::span<const TextureData> painted, AlphaTest test) {
                 SceneDesc scene = makeWall(identities);
                 const MeshIndex mesh = Testing::addMesh(
                     scene, MeshArrays{ .mPositions = pane, .mTexCoords = sQuadUv, .mIndices = sQuadIndices });
                 const MaterialIndex material = scene.addMaterial(Material{
                     .mDiffuse = scene.textures().add(VFS::Path::NormalizedView("glass.dds")),
                     .mDiffuseColour = osg::Vec3f(0.0f, 0.0f, 0.0f),
+                    .mAlphaTest = test,
                     .mAlphaMode = AlphaMode::Blend,
-                    .mDiffuseNeverSolid = neverSolid,
+                    .mDiffuseAlpha = alpha,
                 });
                 scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
 
-                const Frame frame = shoot(scene, painted, wallCamera(size, osg::Vec3f(2.0f, 2.0f, 2.0f)), size);
-                return frame.byte(centreValueOf(size));
+                return shoot(scene, painted, wallCamera(size, osg::Vec3f(2.0f, 2.0f, 2.0f)), size);
             };
+            const auto render = [&](DiffuseAlpha alpha, std::span<const TextureData> painted, AlphaTest test = {}) {
+                return shootPane(alpha, painted, test).byte(centreValueOf(size));
+            };
+            constexpr DiffuseAlpha neverSolid = DiffuseAlpha::NeverSolid;
+            constexpr DiffuseAlpha mask = DiffuseAlpha::Mask;
 
-            EXPECT_EQ(render(true, textures), 111) << "a pane lets the wall through by its alpha";
-            EXPECT_EQ(render(false, textures), 0) << "a mask is cut at a half, which 128 passes";
+            EXPECT_EQ(render(neverSolid, textures), 111) << "a pane lets the wall through by its alpha";
+            EXPECT_EQ(render(DiffuseAlpha::Translucent, textures), 111)
+                << "and so does a texture a cut misstates much of, though it reaches solid somewhere";
+            EXPECT_EQ(render(mask, textures), 0) << "a mask is cut at a half, which 128 passes";
+
+            const AlphaTest overNought{ .mReference = 0.0f, .mPasses = Shaders::ALPHA_PASSES_ABOVE };
+            EXPECT_EQ(render(neverSolid, textures, overNought), 111)
+                << "a test over nought takes nothing the pane draws";
+            EXPECT_EQ(render(neverSolid, textures, AlphaTest{ .mReference = 0.6f }), 153)
+                << "and a test over its alpha takes it all";
+
+            const auto flat = [](std::uint8_t alpha) {
+                return std::array<std::uint8_t, 16>{ 0, 0, 0, alpha, 0, 0, 0, alpha, 0, 0, 0, alpha, 0, 0, 0, alpha };
+            };
+            Testing::TestTexture under;
+            Testing::paintFlat(under, 2, flat(115), "a fringe under the test");
+            Testing::TestTexture none;
+            Testing::paintFlat(none, 2, flat(0), "no mask at all");
+            const AlphaTest overFringe{ .mReference = 120.0f / 255.0f, .mPasses = Shaders::ALPHA_PASSES_ABOVE };
+            const std::vector<std::uint8_t> nothing
+                = shootPane(mask, std::span<const TextureData>(&none.mData, 1), overFringe).bytes();
+            EXPECT_EQ(shootPane(mask, std::span<const TextureData>(&under.mData, 1), overFringe).bytes(), nothing)
+                << "the eye met a texel the content's test drops";
+            EXPECT_NE(shootPane(mask, std::span<const TextureData>(&under.mData, 1), AlphaTest{}).bytes(), nothing)
+                << "and with no test it meets the fringe";
+            Testing::TestTexture onTheTest;
+            Testing::paintFlat(onTheTest, 2, flat(120), "a fringe on the test");
+            EXPECT_EQ(shootPane(mask, std::span<const TextureData>(&onTheTest.mData, 1), overFringe).bytes(), nothing)
+                << "the eye met a texel on the reference `GREATER` drops";
 
             constexpr std::array<std::uint8_t, 16> faint{ 0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 0, 64 };
             Testing::TestTexture faintTexture;
             Testing::paintFlat(faintTexture, 2, faint, "faint glass");
-            render(false, std::span<const TextureData>(&faintTexture.mData, 1));
+            render(mask, std::span<const TextureData>(&faintTexture.mData, 1));
             std::vector<float> bits;
             mProbe.readChannel(Channel::Shadowed, bits);
             for (std::size_t value = 3; value < bits.size(); value += 4)
@@ -247,11 +288,87 @@ namespace Rtx::Testing
                     << "a light ray stopped on a texel under the cut at " << value / 4;
         }
 
+        /// **A pane glows by the share a blend in display values draws**, `Shaders::displayBlendShare`: a Dunmer
+        /// Lanterns Replacer glow card, a black pane of alpha two levels wearing a glow of 145 everywhere, over
+        /// nothing. The test's textures are not display-encoded, so the glow is 145/255 = 0.569 in linear light,
+        /// which the curve encodes to 0.780; at an alpha of two levels that is 0.0061, in the curve's straight
+        /// foot, and the share is 0.780 / (12.92 × 0.569) = 0.106. Unlit, the pixel is the glow the pane draws
+        /// and nothing else: `shownWhite × 2/255 × 0.569 × 0.106`, as the eye sees a glow, where the linear blend
+        /// drew it at the share of one and stood the card out against the dark. The same glow on a surface that is
+        /// all there keeps its whole, and on a pane past the layers the peel lights by rays of their own keeps its
+        /// share.
+        TEST_F(RtxVisibilityTest, aPaneGlowsByTheShareABlendInDisplayValuesDraws)
+        {
+            SceneIdentities identities;
+            constexpr std::uint32_t size = 17;
+            constexpr std::size_t centre = centreValueOf(size);
+
+            Shaders::VisibilityConstants camera = Testing::makeCamera(
+                osg::Vec3f(0.0f, -100.0f, 0.0f), osg::Vec3f(0.0f, 0.0f, 0.0f), 60.0f, size, size, 10000.0f);
+            camera.mSkyHorizon = osg::Vec3f();
+            camera.mSkyZenith = osg::Vec3f();
+
+            constexpr std::uint8_t faint = 2;
+            constexpr std::uint8_t glowByte = 145;
+            Testing::TestTexture alpha;
+            Testing::paintFlat(alpha, 2,
+                std::array<std::uint8_t, 16>{ 0, 0, 0, faint, 0, 0, 0, faint, 0, 0, 0, faint, 0, 0, 0, faint },
+                "glow card");
+            Testing::TestTexture glow;
+            Testing::paintFlat(glow, 2,
+                std::array<std::uint8_t, 16>{ glowByte, glowByte, glowByte, 255, glowByte, glowByte, glowByte, 255,
+                    glowByte, glowByte, glowByte, 255, glowByte, glowByte, glowByte, 255 },
+                "glow");
+            const std::array<TextureData, 2> textures{ alpha.mData, glow.mData };
+
+            const auto glowAt = [&](AlphaMode mode, std::size_t panesInFront = 0) {
+                std::array<osg::Vec3f, 4> quad = uprightQuadAt(32.0f, 0.0f);
+                for (osg::Vec3f& corner : quad)
+                    corner = osg::Vec3f(corner.x(), 0.0f, corner.z());
+
+                SceneDesc scene(identities);
+                for (std::size_t pane = 0; pane < panesInFront; ++pane)
+                    addPane(scene, uprightQuadAt(20.0f, -50.0f + 5.0f * static_cast<float>(pane)),
+                        osg::Vec4f(0.0f, 0.0f, 0.0f, 0.5f));
+                const MeshIndex mesh = Testing::addMesh(
+                    scene, MeshArrays{ .mPositions = quad, .mTexCoords = sQuadUv, .mIndices = sQuadIndices });
+                const MaterialIndex material = scene.addMaterial(Material{
+                    .mDiffuse = scene.textures().add(VFS::Path::NormalizedView("glowcard.dds")),
+                    .mEmissive = scene.textures().add(VFS::Path::NormalizedView("glow.dds")),
+                    .mDiffuseColour = osg::Vec3f(),
+                    .mAlphaMode = mode,
+                    .mDiffuseAlpha = DiffuseAlpha::NeverSolid,
+                });
+                scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
+
+                return shoot(scene, textures, camera, size).at(centre);
+            };
+
+            const float coverage = static_cast<float>(faint) / 255.0f;
+            const float texel = static_cast<float>(glowByte) / 255.0f;
+            const float share = Shaders::displayBlendShare(texel, coverage);
+            EXPECT_FLOAT_EQ(share, Shaders::encodeSrgb(texel) / (12.92f * texel)) << "the curve's straight foot";
+            EXPECT_NEAR(share, 0.106f, 5.0e-4f);
+            const float layer = shownWhite() * coverage * texel * share;
+            EXPECT_NEAR(glowAt(AlphaMode::Blend), layer, 1.0e-3f * layer)
+                << "a pane glows as the eye sees a glow, by its alpha and the share";
+
+            // **And so does a pane past the layers lit by rays of their own** (`PEEL_LAYERS`): behind five
+            // black half panes the card is the sixth layer, and draws the same glow at 2^-5 of it, where it
+            // stood as the solid it is not and glowed whole at a surface's scale (GitHub #80).
+            const float behindFive = layer * 0.03125f;
+            EXPECT_NEAR(glowAt(AlphaMode::Blend, 5), behindFive, 1.0e-3f * behindFive)
+                << "a pane past the rays glows as a pane, by what the layers in front let past";
+            const float whole = shownWhite() * texel;
+            EXPECT_NEAR(glowAt(AlphaMode::Opaque), whole, 1.0e-3f * whole) << "a surface all there glows whole";
+        }
+
         /// Every layer of a stack is peeled, and not only the nearest of them. A person is a stack: a cuirass
         /// over a skirt over a leg is three surfaces on one pixel, so an actor under Chameleon, or fading out
         /// at the edge of `actors processing range`, would show its nearest layer see-through and every layer
-        /// under it at full strength. `PEEL_LAYERS` is what the trace peels, and the layer past it is drawn as
-        /// the solid it stands in for and not as a hole through the world.
+        /// under it at full strength. `PEEL_DEPTH` is what the trace peels, the layers past `PEEL_LAYERS`
+        /// lit out of the air rather than by rays of their own, and the layer past it is drawn as the solid it
+        /// stands in for and not as a hole through the world.
         ///
         /// Black panes again, each lit to nothing, so what comes back is the wall times what every layer let
         /// past. Half a pane a layer halves it a layer, the same multiplication as a sun of half the
@@ -261,7 +378,7 @@ namespace Rtx::Testing
             const osg::Vec3f bright(2.0f, 2.0f, 2.0f);
             const osg::Vec4f half(0.0f, 0.0f, 0.0f, 0.5f);
 
-            const std::array<osg::Vec4f, 5> stack{ half, half, half, half, half };
+            const std::array<osg::Vec4f, 6> stack{ half, half, half, half, half, half };
             const auto through
                 = [&](std::size_t layers) { return litThroughStack(std::span(stack).first(layers), bright); };
 
@@ -273,11 +390,42 @@ namespace Rtx::Testing
             EXPECT_EQ(through(2), litThroughStack({}, bright * 0.25f));
             EXPECT_EQ(through(3), litThroughStack({}, bright * 0.125f));
             EXPECT_EQ(through(4), litThroughStack({}, bright * 0.0625f));
-            EXPECT_GT(through(4), 0) << "four layers is what the budget peels, and it is not black";
 
-            // **The budget's own edge.** The fifth surface is past what the trace peels, so it is
-            // shaded as the solid it stands in for — a black one — rather than left as a hole.
-            EXPECT_EQ(through(5), 0);
+            // **Past the layers lit by rays of their own, peeled all the same**: the fifth and the sixth
+            // halve the wall again, where the fifth stood as a black solid (GitHub #80).
+            EXPECT_EQ(through(5), litThroughStack({}, bright * 0.03125f));
+            EXPECT_EQ(through(6), litThroughStack({}, bright * 0.015625f));
+            EXPECT_GT(through(6), 0) << "six layers is past the panes lit by rays, and it is not black";
+
+            // **A layer just short of where the peel starts again is passed** (`nextLayer`): the start is a few ulps
+            // past the last layer, and what stands there is that surface met again, as a traversal may report one
+            // triangle twice. Two half panes laid in one place are one layer, as the peel's ray a layer had it, and
+            // not the quarter two apart make, though one traversal keeps both.
+            EXPECT_EQ(litThroughStack(std::span(stack).first(2), bright, 0.0f), through(1))
+                << "a pane laid twice in one place is one layer";
+
+            // **The budget's own edge**, `PEEL_DEPTH`: faint panes, 2^-11 each, which leave the wall nearly
+            // whole however many stand, then one half pane. As the last layer the budget peels it halves what
+            // is left; one past it is shaded as the solid it stands in for — a black one — rather than left as a
+            // hole. Packed a unit and a half apart, so the deepest stack still stands clear of the wall.
+            constexpr std::size_t depth = Shaders::PEEL_DEPTH;
+            const osg::Vec4f faint(0.0f, 0.0f, 0.0f, 1.0f / 2048.0f);
+            constexpr float packed = 1.5f;
+            std::array<osg::Vec4f, depth + 1> deep;
+            deep.fill(faint);
+            deep[depth - 1] = half;
+            const float faintsThrough = [&] {
+                float left = 1.0f;
+                for (std::size_t layer = 0; layer + 1 < depth; ++layer)
+                    left *= 1.0f - faint.a();
+                return left;
+            }();
+            EXPECT_EQ(litThroughStack(std::span(deep).first(depth), bright, packed),
+                litThroughStack({}, bright * (faintsThrough * 0.5f)))
+                << "the last layer the budget peels";
+            deep[depth - 1] = faint;
+            deep[depth] = half;
+            EXPECT_EQ(litThroughStack(deep, bright, packed), 0) << "one past it, drawn as a black solid";
         }
 
         /// A shell is one layer of the peel and not two. The rasterizer draws the world with `GL_CULL_FACE` on,
@@ -286,7 +434,7 @@ namespace Rtx::Testing
         /// Ghost, whose seven body shapes blend `SRC_ALPHA, INV_SRC_ALPHA` at an alpha of 0.45 and carry no
         /// `NiStencilProperty`, would cover 0.45 + 0.55 * 0.45 of its pixel where the game covers 0.45. A faded
         /// actor is worse: `PEEL_LAYERS` is four, counted for a cuirass over a skirt over a leg, and with their
-        /// backs the budget runs out and the last layer draws solid.
+        /// backs the layers past it are lit out of the air and not by rays of their own.
         ///
         /// Two black half panes on the eye's ray, the near one facing the eye and the far one facing away, as
         /// a closed surface is from outside. The figures are the ones the test above pins: one layer is 111
@@ -323,6 +471,100 @@ namespace Rtx::Testing
             EXPECT_EQ(throughShell(false), 111) << "the far wall of a shell was drawn";
             EXPECT_EQ(throughShell(true), std::int32_t{ litThroughStack({}, bright * 0.25f) })
                 << "and a surface the content draws from both faces is still two layers";
+        }
+
+        /// A layer past the ones the peel lights by rays of their own is lit as they are, with what its rays would let
+        /// through read out of the froxel it stands in (`seenInAirOf`): past `PEEL_LAYERS` for a placement the game
+        /// fades, and past `PANE_RAY_LAYERS` for a pane by its material. A white half pane square to a sun 45 degrees
+        /// up behind the eye, the sky black and no ambient, so the sun is all that lights it, behind faint black
+        /// layers of 2^-11 each that leave it nearly whole, each of the pane's kind.
+        ///
+        /// **Which of the two lit it is told apart by a speck**: a black square four units wide, ten along the sun's
+        /// ray from the pane's centre and out of the eye's pixel, which the traced shadow ray meets and the froxel,
+        /// tens of units across, averages away. In the open the two agree to what one more faint layer takes, under
+        /// the froxel's own rounding. Under a roof that stands out of the eye's view and across the sun, both are
+        /// dark: the froxels around the pane saw the roof, and a layer lit as though every ray got through was the
+        /// alternative.
+        TEST_F(RtxVisibilityTest, aLayerPastTheRaysReadsItsShadowOutOfTheAir)
+        {
+            SceneIdentities identities;
+            constexpr std::uint32_t size = 17;
+            constexpr std::size_t centre = centreValueOf(size);
+
+            Shaders::VisibilityConstants camera = Testing::makeCamera(
+                osg::Vec3f(0.0f, -100.0f, 0.0f), osg::Vec3f(0.0f, 0.0f, 0.0f), 60.0f, size, size, 10000.0f);
+            camera.mSkyHorizon = osg::Vec3f();
+            camera.mSkyZenith = osg::Vec3f();
+            camera.mAmbient = osg::Vec3f();
+            const osg::Vec3f towardSun = osg::Vec3f(0.0f, -1.0f, 1.0f) / std::numbers::sqrt2_v<float>;
+            camera.mSun = Shaders::sunSource(towardSun, osg::Vec3f(4.0f, 4.0f, 4.0f));
+
+            enum class Layers
+            {
+                Material,
+                Faded,
+            };
+            enum class Over
+            {
+                Open,
+                Speck,
+                Roof,
+            };
+
+            constexpr float faint = 1.0f / 2048.0f;
+            const auto litBehind = [&](std::size_t faints, Layers kind, Over over) {
+                SceneDesc scene(identities);
+                const bool material = kind == Layers::Material;
+                for (std::size_t layer = 0; layer < faints; ++layer)
+                    addPane(scene, uprightQuadAt(20.0f, -50.0f + 5.0f * static_cast<float>(layer)),
+                        osg::Vec4f(0.0f, 0.0f, 0.0f, material ? faint : 1.0f), material ? 1.0f : faint);
+                addPane(scene, uprightQuadAt(20.0f, 0.0f), osg::Vec4f(1.0f, 1.0f, 1.0f, material ? 0.5f : 1.0f),
+                    material ? 1.0f : 0.5f);
+
+                // Its lower edge 5.7 units up, past the 3.2 the eye's centre pixel spans there.
+                if (over == Over::Speck)
+                {
+                    const osg::Vec3f at = towardSun * 10.0f;
+                    const osg::Vec3f across(2.0f, 0.0f, 0.0f);
+                    const osg::Vec3f up = osg::Vec3f(0.0f, 1.0f, 1.0f) * (2.0f / std::numbers::sqrt2_v<float>);
+                    const std::array speck{ at - across - up, at - across + up, at + across + up, at + across - up };
+                    addPane(scene, speck, osg::Vec4f(0.0f, 0.0f, 0.0f, 1.0f), 1.0f, true);
+                }
+
+                // Eighty units up, where the eye's thirty degrees above its axis do not reach, and four hundred
+                // across: the pane's ray to the sun crosses it at y = -80, and the froxels around the pane are
+                // under it whichever neighbours they are averaged with.
+                if (over == Over::Roof)
+                {
+                    const std::array roof{ osg::Vec3f(-200.0f, -300.0f, 80.0f), osg::Vec3f(-200.0f, 100.0f, 80.0f),
+                        osg::Vec3f(200.0f, 100.0f, 80.0f), osg::Vec3f(200.0f, -300.0f, 80.0f) };
+                    addPane(scene, roof, osg::Vec4f(0.0f, 0.0f, 0.0f, 1.0f), 1.0f, true);
+                }
+
+                return shoot(scene, {}, camera, size).at(centre);
+            };
+
+            const float oneMore = 1.0f - faint;
+            for (const auto& [kind, rays, name] : { std::tuple(Layers::Material, Shaders::PANE_RAY_LAYERS, "a pane"),
+                     std::tuple(Layers::Faded, Shaders::PEEL_LAYERS, "a faded placement") })
+            {
+                SCOPED_TRACE(name);
+                const std::size_t last = rays - 1;
+                const float traced = litBehind(last, kind, Over::Open);
+                ASSERT_GT(traced, 0.0f) << "the last layer lit by rays, its shadow ray traced, is lit by the sun";
+                const float inAir = litBehind(rays, kind, Over::Open);
+                EXPECT_NEAR(inAir, traced * oneMore, 5.0e-3f * traced) << "the first lit out of the air, as it is";
+
+                EXPECT_NEAR(litBehind(last, kind, Over::Speck), 0.0f, 5.0e-3f * traced)
+                    << "the last layer's ray finds the speck";
+                EXPECT_NEAR(litBehind(rays, kind, Over::Speck), inAir, 5.0e-3f * traced)
+                    << "and the first past it is lit by a froxel that cannot see it";
+
+                EXPECT_NEAR(litBehind(last, kind, Over::Roof), 0.0f, 5.0e-3f * traced)
+                    << "the last layer's ray finds the roof";
+                EXPECT_NEAR(litBehind(rays, kind, Over::Roof), 0.0f, 5.0e-3f * traced)
+                    << "and the first past it, whose froxel saw it";
+            }
         }
 
         /// A placement the game is fading is seen through, whatever its material says. The same pane, made
@@ -496,8 +738,8 @@ namespace Rtx::Testing
             constexpr std::uint32_t size = 33;
             constexpr std::size_t centre = centreValueOf(size);
 
-            // **Six of 255 on the map and a fortieth as the colour, so both land inside the display's
-            // range once `EMISSIVE_INTENSITY` has scaled them.** The bytes are derived from the
+            // **Six of 255 on the map and a glow taken to land at 0.4, so both stand inside the display's
+            // range once the eye's scale (`shownWhite`) has carried them.** The bytes are derived from the
             // scale below rather than pinned, because the scale is the renderer's to move; what is
             // pinned is that the two paths differ only in whether the albedo stands between.
             const std::array<std::uint8_t, 4> white{ 255, 255, 255, 255 };
@@ -514,7 +756,8 @@ namespace Rtx::Testing
             const Shaders::VisibilityConstants camera = Testing::makeCamera(
                 osg::Vec3f(0.0f, -100.0f, 0.0f), osg::Vec3f(0.0f, 0.0f, 0.0f), 60.0f, size, size, 10000.0f);
 
-            const auto render = [&](TextureIndex diffuse, TextureIndex emissiveMap, const osg::Vec3f& emissiveColour) {
+            const auto render = [&](TextureIndex diffuse, TextureIndex emissiveMap, const osg::Vec3f& emissiveColour,
+                                    float exposure = 1.0f) {
                 SceneDesc scene(identities);
                 const MeshIndex mesh = Testing::addMesh(
                     scene, MeshArrays{ .mPositions = positions, .mTexCoords = sQuadUv, .mIndices = sQuadIndices });
@@ -529,7 +772,7 @@ namespace Rtx::Testing
                 });
                 scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
 
-                const Frame frame = shoot(scene, textures, camera, size);
+                const Frame frame = shoot(scene, textures, camera, size, Shot{ .mExposure = exposure });
                 EXPECT_EQ(frame.mHits, size * size);
                 return std::array<std::uint8_t, 3>{ frame.byte(centre), frame.byte(centre + 1),
                     frame.byte(centre + 2) };
@@ -539,12 +782,19 @@ namespace Rtx::Testing
             // is — which encodes to `1.055 * 0.4^(1/2.4) - 0.055 = 0.66514`, or 170. The scale
             // carries the original's "one is a fully lit surface" onto this renderer's, and what is
             // pinned here is the encoding and not the scale.
-            const float glow = 0.4f / Shaders::EMISSIVE_INTENSITY;
-            const std::uint8_t glowing = encodeSrgb(glow * Shaders::EMISSIVE_INTENSITY);
+            const float glow = 0.4f / shownWhite();
+            const std::uint8_t glowing = encodeSrgb(glow * shownWhite());
             EXPECT_EQ(glowing, 170) << "the glow was meant to sit inside the display's range";
 
             const osg::Vec3f chosen(glow, glow, glow);
             EXPECT_EQ(render(TextureIndex(0), sNoRow, chosen)[0], glowing) << "a glow on white";
+
+            // **Shown at the one value whatever the exposure** (`SHOWN_WHITE`): in a frame shown at four times the
+            // exposure the glow's radiance is a quarter, 0.1, so the curve is handed the same 0.4 of it. The byte
+            // is the curve over the radiance alone, 0.1, which encodes to 89.
+            EXPECT_EQ(render(TextureIndex(0), sNoRow, chosen, 4.0f)[0], encodeSrgb(0.1f))
+                << "a glow followed the exposure it is shown at";
+            EXPECT_EQ(encodeSrgb(0.1f), 89);
 
             // The same glow on a texture with no red in it keeps the texture's colour, because the
             // glow goes through the albedo. Added past it, the surface would come back white.
@@ -553,10 +803,10 @@ namespace Rtx::Testing
             EXPECT_EQ(onGreen[0], 0) << "and with none of the red the white one had";
 
             // The map is the other way round: red light off a green surface. Through the albedo it
-            // would be black, since green times red is nothing. Six of 255 is 0.023529, times eight
-            // is 0.188235, which encodes to 120 — reached without the texture's help.
-            const std::uint8_t mapGlow = encodeSrgb(6.0f / 255.0f * Shaders::EMISSIVE_INTENSITY);
-            EXPECT_EQ(mapGlow, 120);
+            // would be black, since green times red is nothing. Six of 255 is 0.023529, times the eye's
+            // 3.2020 is 0.075341, which encodes to 78 — reached without the texture's help.
+            const std::uint8_t mapGlow = encodeSrgb(6.0f / 255.0f * shownWhite());
+            EXPECT_EQ(mapGlow, 78);
 
             const std::array<std::uint8_t, 3> mapped = render(TextureIndex(1), TextureIndex(2), osg::Vec3f());
             EXPECT_EQ(mapped[0], mapGlow) << "the map's own red, undimmed by the green under it";
@@ -3054,12 +3304,88 @@ namespace Rtx::Testing
             EXPECT_NEAR(floorUnder(0.25f), 0.375f, 0.01f) << "and a quarter a quarter";
         }
 
+        /// **A see-through draw and a soft edge's are the placement's and not its slot's** (`INSTANCE_KEY_BITS`): the
+        /// scene above, a half pane over the floor, stood again behind a grey sheet under the floor that no ray
+        /// reaches, so every placement stands one slot on, draws the same frame to the bit; the same pane under
+        /// another key draws another, and one that differs in its lower half alone, which the device is not handed,
+        /// the same. A faint leaf the eye meets by its soft edge's draw, likewise. The slots follow
+        /// the order the placements arrived in, which two runs need not share.
+        TEST_F(RtxVisibilityTest, aSeeThroughDrawIsThePlacementsAndNotItsSlots)
+        {
+            SceneIdentities identities;
+            constexpr std::uint32_t size = 32;
+
+            const auto floorUnder = [&](bool shifted, std::uint32_t key) {
+                SceneDesc scene(identities);
+                if (shifted)
+                    addQuad(scene, sheetAt(100.0f, -1000.0f));
+                addQuad(scene, sheetAt(40000.0f, 0.0f));
+
+                Material glowing;
+                glowing.mEmissiveColour = osg::Vec3f(0.125f, 0.125f, 0.125f);
+                glowing.mTwoSided = true;
+                addQuad(scene, sheetAt(40000.0f, 100.0f), scene.addMaterial(glowing));
+                const MaterialIndex glass = scene.addMaterial(Material{
+                    .mOpacity = 0.5f,
+                    .mAlphaMode = AlphaMode::Blend,
+                    .mTwoSided = true,
+                });
+                scene.addInstance(MeshInstance{
+                    .mMesh = addQuadMesh(scene, sheetAt(40000.0f, 50.0f)), .mMaterial = glass, .mKey = key });
+
+                Shaders::VisibilityConstants camera = Testing::makeCamera(
+                    osg::Vec3f(0.0f, -1.0f, 20.0f), osg::Vec3f(0.0f, 0.0f, 0.0f), 60.0f, size, size, 100000.0f);
+                camera.mSkyHorizon = osg::Vec3f();
+                camera.mSkyZenith = osg::Vec3f();
+                camera.mSun.mIrradiance = osg::Vec3f();
+                camera.mAmbient = osg::Vec3f();
+                camera.mAmbientFromSky = 1.0f;
+
+                return shoot(scene, {}, camera, size, { .mFrames = 4 }).mRadiance;
+            };
+
+            const std::vector<float> first = floorUnder(false, 0x50000u);
+            EXPECT_EQ(floorUnder(true, 0x50000u), first) << "the pane one slot on drew another frame";
+            EXPECT_NE(floorUnder(false, 0x60000u), first) << "the key drew nothing";
+            EXPECT_EQ(floorUnder(false, 0x5FFFFu), first) << "the key's lower half reached the device";
+
+            // **And the eye's draw for a soft edge**: a leaf whose one texel is under the cut, between the eye and
+            // the floor, met by the eye a frame in three or so.
+            constexpr std::array<std::uint8_t, 4> faint{ 255, 255, 255, 77 };
+            const std::array<TextureData, 1> leafTexture{ describeTexel(faint, TextureIndex(0)) };
+            const auto leafOver = [&](bool shifted, std::uint32_t key) {
+                SceneDesc scene(identities);
+                if (shifted)
+                    addQuad(scene, sheetAt(100.0f, -1000.0f));
+                addQuad(scene, sheetAt(40000.0f, 0.0f));
+                const Material leaf{
+                    .mDiffuse = scene.textures().add(VFS::Path::NormalizedView("leaf.dds")),
+                    .mAlphaMode = AlphaMode::Blend,
+                    .mTwoSided = true,
+                };
+                EXPECT_TRUE(leaf.isSoftEdged());
+                scene.addInstance(MeshInstance{
+                    .mMesh = Testing::addMesh(scene,
+                        MeshArrays{
+                            .mPositions = sheetAt(40000.0f, 10.0f), .mTexCoords = sQuadUv, .mIndices = sQuadIndices }),
+                    .mMaterial = scene.addMaterial(leaf),
+                    .mKey = key });
+
+                return shoot(scene, leafTexture, overheadSun(size), size, { .mFrames = 4 }).mRadiance;
+            };
+
+            const std::vector<float> leafy = leafOver(false, 0x50000u);
+            EXPECT_EQ(leafOver(true, 0x50000u), leafy) << "the leaf one slot on drew another frame";
+            EXPECT_NE(leafOver(false, 0x60000u), leafy) << "the key drew nothing";
+        }
+
         /// A lamp's own model glows to the eye and lights nothing by the bounce (`landingLightOf`,
         /// `INSTANCE_LAMP_BODY`): its lamp delivers that light already. A glowing sheet over a grey floor and
         /// nothing else, the sheet two-sided so the eye under it sees it. Its radiance is
         /// `1 * 0.125 * EMISSIVE_INTENSITY`, one, covering every direction the floor gathers from, so the
         /// floor comes to its albedo, a half, and to nothing where the sheet is a lamp's model. Looked at,
-        /// the sheet is one either way: its glow is the eye's, and the floor it would bounce off is dark.
+        /// the sheet is `0.125 * shownWhite` either way, as the eye sees a glow whatever it lights: its glow is
+        /// the eye's, and the floor it would bounce off is dark.
         TEST_F(RtxSettlingTest, aLampsOwnModelGlowsToTheEyeAndLightsNothingByTheBounce)
         {
             SceneIdentities identities;
@@ -3094,24 +3420,27 @@ namespace Rtx::Testing
                 return scene;
             };
 
-            const auto seen
-                = [&](const SceneDesc& scene, const osg::Vec3f& looking, std::span<const TextureData> textures = {}) {
-                      Shaders::VisibilityConstants camera
-                          = Testing::makeCamera(osg::Vec3f(0.0f, -1.0f, 50.0f), looking, 60.0f, size, size, 100000.0f);
-                      camera.mSkyHorizon = osg::Vec3f();
-                      camera.mSkyZenith = osg::Vec3f();
-                      camera.mSun.mIrradiance = osg::Vec3f();
-                      camera.mAmbient = osg::Vec3f();
-                      camera.mAmbientFromSky = 1.0f;
+            const auto seen = [&](const SceneDesc& scene, const osg::Vec3f& looking,
+                                  std::span<const TextureData> textures = {}, float exposure = 1.0f) {
+                Shaders::VisibilityConstants camera
+                    = Testing::makeCamera(osg::Vec3f(0.0f, -1.0f, 50.0f), looking, 60.0f, size, size, 100000.0f);
+                camera.mSkyHorizon = osg::Vec3f();
+                camera.mSkyZenith = osg::Vec3f();
+                camera.mSun.mIrradiance = osg::Vec3f();
+                camera.mAmbient = osg::Vec3f();
+                camera.mAmbientFromSky = 1.0f;
 
-                      return shoot(scene, textures, camera, size, { .mFrames = 64 }).mean();
-                  };
+                return shoot(scene, textures, camera, size, { .mFrames = 64, .mExposure = exposure }).mean();
+            };
 
             const osg::Vec3f down(0.0f, 0.0f, 0.0f);
             const osg::Vec3f up(0.0f, 0.0f, 100.0f);
             EXPECT_NEAR(seen(under(false), down), 0.5f, 0.01f) << "a glow lights by its bounce";
+            EXPECT_NEAR(seen(under(false), down, {}, 4.0f), 0.5f, 0.01f)
+                << "a glow lit by the exposure it is shown at, which is the eye's alone";
             EXPECT_LT(seen(under(true), down), 0.005f) << "a lamp's model lit what its lamp lights";
-            EXPECT_NEAR(seen(under(true), up), 1.0f, 0.01f) << "a lamp's model stopped glowing";
+            const float looked = 0.125f * shownWhite();
+            EXPECT_NEAR(seen(under(true), up), looked, 0.01f * looked) << "a lamp's model stopped glowing";
 
             // **And by the lobe, which `GatherRun` reached the lamp with already.** A white metal gives
             // a glow back whole, as it gives the sky back (`aGlossyFloorUnderAnEvenSkyGivesBackWhatItReflects`),

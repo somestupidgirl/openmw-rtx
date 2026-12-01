@@ -37,11 +37,13 @@ namespace Rtx::Shaders
     /// count `TEXTURE_TEXELS` holds whole. A texture past it stands from its first level within it.
     const uint TEXTURE_SIDE_MOST = 16384u;
 
-    /// How many slots the bindless array holds. A PBR pack gives a diffuse a normal and a specular
-    /// slot beside it (about 3700 at the largest bench place), so twice that. **Not 16384**: the
-    /// layers' kernel spilled 480 bytes a lane on a low-end AMD integrated GPU, against 192 at 8192
-    /// (`docs/research/2026-10-22-amd-integrated-spill-ceilings.md`).
-    const uint TEXTURE_SLOTS = 8192u;
+    /// How many slots the bindless array holds. **Room the content never reaches, and not a budget**: what a
+    /// texture costs is its memory, which residency plans, and a slot is two descriptors. Thirty cells of
+    /// the Fullrest Repack's land under a PBR pack come to some 8800, a ground composite a cell and three
+    /// slots a PBR path (`docs/research/2026-11-24-texture-slots-by-reach.md`); this is seven times that.
+    /// **Its size moves no binding's offset** (`TEXTURE_BIND_IMAGES`), which is what spilled AMD's layers'
+    /// kernel at 16384 (`docs/research/2026-10-22-amd-integrated-spill-ceilings.md`).
+    const uint TEXTURE_SLOTS = 65536u;
 
     /// The one slot the scene never hands out: one texel of `UNTEXTURED_ALBEDO` with an alpha of one.
     /// **A texture and not a sentinel**, so an untextured surface takes the textured path with no
@@ -280,14 +282,29 @@ namespace Rtx::Shaders
         return rayMask & MASK_STATIC;
     }
 
-    /// How many see-through surfaces the eye peels off before it draws what is under them.
+    /// How many of the see-through surfaces the eye peels are lit by rays of their own; the layers past
+    /// them read what their rays would have found out of the froxel they stand in (`PEEL_DEPTH`).
     ///
     /// **A person is a stack and a window is not**: a cuirass over a skirt over a leg is three
     /// surfaces, so a faded actor peeled one layer deep shows its nearest layer faded and every layer
-    /// under it at full strength. **Four, a dressed person and what is behind them**; the surface
-    /// after the last is drawn as the solid it stands in for. Media are not peeled (`MASK_MEDIUM`).
-    /// Each layer costs a traversal only on the pixels that reach it.
+    /// under it at full strength. **Four, a dressed person and what is behind them.** Media are not
+    /// peeled (`MASK_MEDIUM`).
     const uint PEEL_LAYERS = 4u;
+
+    /// How many of them are lit by rays of their own where the layer is a pane by its material
+    /// (`MATERIAL_TRANSLUCENT`) and not a placement the game fades: **two, a pane's near face and its far
+    /// one**. A crystal's cluster put four to ten on a third of its pixels, whose rays cost a fifth of
+    /// what the crystal cost the frame, and lit out of the froxels past the second it moved by 0.09 of
+    /// 255 on average (`docs/research/2026-11-30-panes-and-paint-bench.md`).
+    const uint PANE_RAY_LAYERS = 2u;
+
+    /// How many see-through surfaces the eye peels off before it draws what is under them: the surface
+    /// past the last is drawn as the solid it stands in for. A traversal keeps `LAYERS_KEPT` of them ahead,
+    /// so a deep stack costs a traversal only every few layers.
+    ///
+    /// **The layers past `PEEL_LAYERS` are peeled all the same, each resolved and stacked in its order, and
+    /// lit out of the froxels** (`seenInAirOf`): `docs/architecture.md`, "The eye peels `PEEL_DEPTH` layers".
+    const uint PEEL_DEPTH = 32u;
 
     /// A surface that is nowhere opaque, gathered as a depth along the ray rather than met.
     /// **Carried instead of the class bit**: only the shadow and ambient rays (`passageAsk`) and
@@ -300,6 +317,14 @@ namespace Rtx::Shaders
     /// **In `GpuInstance::mClass` above the class bits**; the structure's own mask
     /// (`Rtx::InstanceRecord::mMask`) never carries it, so no traversal sees it.
     const uint INSTANCE_LAMP_BODY = 0x100u;
+
+    /// The placement's key (`Rtx::MeshInstance::mKey`), its upper half, **in `GpuInstance::mClass` above the lamp
+    /// body's bit**: what its soft edges' and see-through draws seed by and a tie between coincident sheets is
+    /// settled by, where the slot a hit reads back follows the order the placements arrived in. In the word every
+    /// walk that tests a candidate reads already, and not a word of its own, which held one more register in
+    /// RADV's `media` and took it past its ceiling. Half a key draws as well as a whole one: two placements that
+    /// share it draw alike, and two coincident sheets that share it tie as the traversal meets them.
+    const uint INSTANCE_KEY_BITS = 0xFFFF0000u;
 
     /// The material is a medium — `Rtx::Material::isMedium`. **A bit and not a second float**, as the
     /// row is read at every candidate the eye walks past; density is not stored (the texture's alpha
@@ -321,15 +346,20 @@ namespace Rtx::Shaders
     const uint MATERIAL_NO_LAMPS = 0x100000u;
 
     /// The surface is a blended mask — `Rtx::Material::isSoftEdged`: a blend over what is behind it,
-    /// with no test of its own, whose texture reaches solid. The eye meets a texel its
-    /// `mAlphaReference` would drop with a chance of its alpha (`cutAt`), so the frames average to
-    /// the blend `objects.frag` draws, and every other ray keeps the cut.
+    /// whose texture reaches solid. The eye meets a texel `ALPHA_BLEND_CUTOFF` would drop with a
+    /// chance of its alpha, down to `mAlphaReference` (`cutAt`), so the frames average to the blend
+    /// `objects.frag` draws, and every other ray keeps the cut.
     const uint MATERIAL_SOFT_EDGE = 0x200000u;
 
     /// What a pane is cut at, and the least a soft edge's dither cuts at: half a step of an 8-bit alpha.
     /// **A blend draws a texel of alpha nought as nothing**, so such a texel is a hole to every ray,
     /// exactly; a filtered sample below half a step covers less than the display resolves.
     const float ALPHA_PANE_CUTOFF = 0.5f / 255.0f;
+
+    /// What a blended mask is cut at, for every ray but the eye's on a soft edge: a mask is solid
+    /// wherever its paint is, so the cut and the blend differ only along its fringe, and half splits
+    /// that fringe evenly between the leaf and the hole.
+    const float ALPHA_BLEND_CUTOFF = 0.5f;
 
     /// The same colour replaces this material's glow instead — `Rtx::VertexColour::Glow`. The
     /// light mode that goes with it already took the diffuse and the ambient to nought, so such a
@@ -360,9 +390,9 @@ namespace Rtx::Shaders
     /// a lantern's glass has an opacity of one and its texture says how much glass.
     const uint MATERIAL_TRANSLUCENT = 0x40u;
 
-    /// The surface wears a mod's detail, decal, bump or gloss map — `Rtx::Material::wearsModMaps` — which a hit
-    /// reads its maps' row for, and no other hit: the row's reads stand behind this bit and not behind a
-    /// specialization constant.
+    /// The surface reads its maps' row — `Rtx::Material::readsMapsRow`: it wears a mod's detail, decal, bump or gloss
+    /// map, or a map of it is read through a row of transforms (`GpuMaterialMaps::mTransforms`). A hit reads the row
+    /// for it, and no other hit: the row's reads stand behind this bit and not behind a specialization constant.
     const uint MATERIAL_MOD_MAPS = 0x1000000u;
 
     /// The surface wears a normal or specular map, or its ground's layers a normal map —
@@ -379,11 +409,21 @@ namespace Rtx::Shaders
     /// through the normal turned round, which for an up normal under the sun takes no light at all.
     const uint MATERIAL_GROUNDCOVER = 0x4000000u;
 
+    /// The dark map's and the glow map's units are read through a transform apart from the diffuse's —
+    /// `Rtx::Material::getUnitsApart`, as `MAP_UNITS_APART_SHIFT` says of the maps' row: here, so a hit that reads no
+    /// set past the first decides on the diffuse's point without that row.
+    const uint MATERIAL_DARK_APART = 0x8000000u;
+    const uint MATERIAL_EMISSIVE_APART = 0x10000000u;
+
     /// Which texture unit the dark map and the glow map are bound at, each in these bits of
-    /// `mFlags` — `GpuMesh::mUnitStreams` says which stream that unit reads.
+    /// `mFlags` — `GpuMesh::mUnitSets` says which set that unit reads.
     const uint MATERIAL_DARK_UNIT_SHIFT = 8u;
     const uint MATERIAL_EMISSIVE_UNIT_SHIFT = 12u;
     const uint MATERIAL_UNIT_MASK = 0x0Fu;
+
+    /// The texture units a material can bind a map at, every one `MATERIAL_UNIT_MASK` names: what a row of the units'
+    /// transforms holds (`GpuUnitTransforms`).
+    const uint MATERIAL_UNITS = MATERIAL_UNIT_MASK + 1u;
 
     /// Which texture unit the detail, decal, bump and gloss maps are bound at, `MATERIAL_UNIT_MASK` bits each
     /// in these places of `GpuMaterialMaps::mUnits`.
@@ -391,6 +431,14 @@ namespace Rtx::Shaders
     const uint MAP_UNIT_DECAL_SHIFT = 4u;
     const uint MAP_UNIT_BUMP_SHIFT = 8u;
     const uint MAP_UNIT_GLOSS_SHIFT = 12u;
+
+    /// Where `GpuMaterialMaps::mUnits` holds a bit for each unit a map stands at that is read through its own transform
+    /// and not the diffuse's (`Rtx::Material::getUnitsApart`).
+    const uint MAP_UNITS_APART_SHIFT = 16u;
+
+    /// The row of the units' transforms that holds every unit untransformed, which a material whose maps read none
+    /// names (`GpuMaterialMaps::mTransforms`): a row and not a sentinel, so a read is one path.
+    const uint UNIT_TRANSFORMS_NONE = 0u;
 
     /// The linear light of the grey a detail map stores where it changes nothing, `0.5` decoded: `objects.frag`
     /// multiplies the colour by twice the map in display encoding, so the grey is one; decoded, the map is
@@ -448,6 +496,16 @@ namespace Rtx::Shaders
     /// mesh row it already holds: a vanilla scene has none, and every hit in it skips the fetch.
     const uint MESH_TANGENTS = 0x02u;
 
+    /// **The most sets of texture coordinates past the first a mesh carries**: three, the most any installed content
+    /// binds beside the first (`docs/research/2026-11-28-texture-coordinate-sets.md`), and what `GpuMesh::mUnitSets`
+    /// names in two bits a unit; a mesh that binds more is refused.
+    const uint TEXCOORD_EXTRA_SETS_MOST = 3u;
+
+    /// Which set of texture coordinates a texture unit reads, in `UNIT_SET_BITS` bits a unit of `GpuMesh::mUnitSets`:
+    /// nought for the first, `k` for the `k`th past it. Sixteen units, every one `MATERIAL_UNIT_MASK` can name.
+    const uint UNIT_SET_BITS = 2u;
+    const uint UNIT_SET_MASK = 0x3u;
+
     /// Where a mesh's vertices and indices begin in the shared buffers.
     ///
     /// Indices are mesh-local, so a triangle's vertex is `mVertexOffset` plus what the index says.
@@ -460,14 +518,19 @@ namespace Rtx::Shaders
         /// two words**: every ray that lands fetches this row.
         uint mShape;
 
-        /// Where this mesh's second set of texture coordinates begins in the blocks of their own, or
-        /// `NO_RUN` for a mesh that brought none (nearly every mesh). Mesh-local, as `mVertexOffset` is.
-        uint mSecondTexCoordOffset;
+        /// Where this mesh's sets of texture coordinates past the first begin in the blocks of their own, laid set
+        /// after set, or `NO_RUN` for a mesh that brought none (nearly every mesh); and how many vertices it has, which
+        /// is how far apart its sets stand there.
+        ///
+        /// **Set after set and not vertex by vertex**: the `k`th set's corners are then the first's moved by one
+        /// scalar, where a stride of the set count multiplied every corner, which took the mapped landing kernel a
+        /// register step over under RADV.
+        uint mExtraTexCoordOffset;
+        uint mVertexCount;
 
-        /// One bit per texture unit, set where that unit reads the second set
-        /// (`Rtx::MeshArrays::mUnitStreams`): a material is shared across geometries and the binding
-        /// is each geometry's own.
-        uint mUnitStreams;
+        /// Which set each texture unit reads, `UNIT_SET_BITS` a unit (`Rtx::MeshArrays::mUnitSets`): a material is
+        /// shared across geometries and the binding is each geometry's own.
+        uint mUnitSets;
 
         /// Where this mesh's posed vertices sit among the deforming meshes' (`Rtx::MeshRange::
         /// mBindOffset`), or `NO_RUN` for a mesh that stands: what lets a hit on a body read where its
@@ -481,8 +544,8 @@ namespace Rtx::Shaders
         uint mNormalShift;
     };
 
-    /// A run a mesh does not have: `GpuMesh::mSecondTexCoordOffset` for a mesh that brought no
-    /// second set of texture coordinates, and `GpuMesh::mBindOffset` for one that does not deform.
+    /// A run a mesh does not have: `GpuMesh::mExtraTexCoordOffset` for a mesh that brought no
+    /// set of texture coordinates past the first, and `GpuMesh::mBindOffset` for one that does not deform.
     const uint NO_RUN = 0xFFFFFFFFu;
 
     /// A vertex's tangent as one word: the direction folded onto the octahedron, each coordinate
@@ -526,9 +589,9 @@ namespace Rtx::Shaders
         /// to a placement and not to a material.
         float mOpacity;
 
-        /// The class bits this placement answers to (`Rtx::InstanceRecord::mClass`), and
-        /// `INSTANCE_LAMP_BODY` above them. A medium's structure mask is `MASK_MEDIUM` alone, so the one
-        /// ray that sums a medium asks this word instead (`candidateStops`).
+        /// The class bits this placement answers to (`Rtx::InstanceRecord::mClass`), `INSTANCE_LAMP_BODY` above
+        /// them and its key's half above that (`INSTANCE_KEY_BITS`). A medium's structure mask is `MASK_MEDIUM`
+        /// alone, so the one ray that sums a medium asks this word instead (`candidateStops`).
         uint mClass;
 
         /// World space to where this instance was on the previous frame, as three rows of four: the
@@ -607,6 +670,84 @@ namespace Rtx::Shaders
         return ((traits >> LIGHT_CLASS_SHIFT) & rayMask) != 0u ? 1.0f : 0.0f;
     }
 
+    /// The size a lamp's singularity is softened by: its own extent, and one unit where it carries less.
+    ///
+    /// **The lamp's own extent, because that is what a lamp is.** An inverse square is a point's field and runs
+    /// away within a flame's own radius, drawing a hard bright bead in the fog beside a lamp; a sphere's
+    /// irradiance flattens inside its own surface instead.
+    RTX_SHADER float lampSoftening(float source)
+    {
+        return max(source, 1.0f);
+    }
+
+    /// How much of a light `distance` away arrives, per unit intensity.
+    RTX_SHADER float falloff(float distance, float reach, float source)
+    {
+        const float ratio = distance / reach;
+        const float window = clamp(1.0f - ratio * ratio * ratio * ratio, 0.0f, 1.0f);
+        const float held = lampSoftening(source);
+
+        return window * window / (distance * distance + held * held);
+    }
+
+    /// How many lamp changes one frame tells the accumulator of (`Rtx::LampChanges`): past it the nearest the
+    /// eye are kept.
+    const uint LAMP_CHANGES_MOST = 16u;
+
+    /// Where a lamp stood or stands, relative to the eye of the frame told of it, as far as a lamp change
+    /// needs it: how far it reaches, nought where there was no lamp, and its source's radius
+    /// (`GpuLight::mSourceRadius`).
+    struct GpuLampSphere
+    {
+        vec3 mCentre;
+        float mReach;
+        float mSource;
+    };
+
+    /// One lamp that moved, came or went between the lights the bounce's history was written under and those
+    /// the frame is traced under: where it stood, and where it stands.
+    struct GpuLampChange
+    {
+        GpuLampSphere mFrom;
+        GpuLampSphere mTo;
+    };
+
+    /// The lamp's light per unit intensity a squared distance `squared` from its centre, without its
+    /// window: what `lampChangeShare` measures a change against. Nought where there is no lamp.
+    RTX_SHADER float lampUnwindowed(GpuLampSphere sphere, float squared)
+    {
+        const float held = lampSoftening(sphere.mSource);
+        return sphere.mReach > 0.0f ? 1.0f / (squared + held * held) : 0.0f;
+    }
+
+    /// The same with its window: `falloff`. Nought where there is no lamp.
+    RTX_SHADER float lampWindowed(GpuLampSphere sphere, float squared)
+    {
+        return sphere.mReach > 0.0f ? falloff(sqrt(squared), sphere.mReach, sphere.mSource) : 0.0f;
+    }
+
+    /// How much of the light `change`'s lamp casts at `at`, relative to the eye, changed, as a share of
+    /// what the nearer of its two places would cast there without the window: one where it came or went
+    /// at its middle, falling to nought at its reach, and where it moved, about twice how far it moved over
+    /// how far `at` stands from it, which is the share of a lamp's light a frame's step changes.
+    ///
+    /// **Against the light without the window, and not against the light**: the window falls to nought at
+    /// the reach, so a lamp whose reach breathed by a hundredth changed nearly all of the little light it
+    /// casts at its rim, and the whole rim's history would be dropped every frame. A glow's ball does
+    /// that (`Rtx::Glow::makeLight`).
+    RTX_SHADER float lampChangeShare(GpuLampChange change, vec3 at)
+    {
+        const vec3 fromOffset = at - change.mFrom.mCentre;
+        const vec3 toOffset = at - change.mTo.mCentre;
+        const float fromSquared
+            = fromOffset[0] * fromOffset[0] + fromOffset[1] * fromOffset[1] + fromOffset[2] * fromOffset[2];
+        const float toSquared = toOffset[0] * toOffset[0] + toOffset[1] * toOffset[1] + toOffset[2] * toOffset[2];
+
+        const float scale = max(lampUnwindowed(change.mFrom, fromSquared), lampUnwindowed(change.mTo, toSquared));
+        const float changed = abs(lampWindowed(change.mTo, toSquared) - lampWindowed(change.mFrom, fromSquared));
+        return scale > 0.0f ? changed / scale : 0.0f;
+    }
+
     /// Where the lamps were binned, so a shader can find the few that reach a point. **Carried in the
     /// frame's block** (`VisibilityConstants::mLightGrid`): a set of its own would cost a descriptor,
     /// a buffer per frame in flight and a storage read at every lamp lookup. A position outside the
@@ -683,9 +824,9 @@ namespace Rtx::Shaders
         /// (`committedHit`); a deforming mesh's are its pose's, `mPoseBlocks`.
         uint64 mPositionBlocks;
 
-        /// The second texture coordinates, in blocks of their own that only meshes carrying a second
-        /// set take from (`GpuMesh::mSecondTexCoordOffset`).
-        uint64 mSecondTexCoordBlocks;
+        /// The texture coordinates past the first set, in blocks of their own that only meshes carrying such a set
+        /// take from (`GpuMesh::mExtraTexCoordOffset`).
+        uint64 mExtraTexCoordBlocks;
 
         uint64 mMeshes;
         uint64 mInstances;
@@ -738,9 +879,17 @@ namespace Rtx::Shaders
         uint64 mLampLists;
         uint64 mLampListsOut;
 
-        /// Beside `mMaterials`, a row at each of its indices (`GpuMaterialMaps`). Last, so no address the frame
-        /// read before moved.
+        /// Beside `mMaterials`, a row at each of its indices (`GpuMaterialMaps`).
         uint64 mMaterialMaps;
+
+        /// The units' transforms of the materials whose maps read one (`GpuUnitTransforms`), each row named by its
+        /// material's maps' row.
+        uint64 mUnitTransforms;
+
+        /// What the frame is shown at, one float: the exposure the frame before settled, or the one a run fixed
+        /// (`ExposurePass::getExposure`), or a picture's one. What a glow is shown by (`shownWhiteAt`). Last, so no
+        /// address the frame read before moved.
+        uint64 mShownExposure;
     };
 
     /// A ground layer whose diffuse is an authored albedo with the perceptual roughness in its alpha
@@ -970,6 +1119,10 @@ namespace Rtx::Shaders
         /// The alpha test's reference, which the sides in `mFlags` (`MATERIAL_ALPHA_PASSES_SHIFT`) pass
         /// on. The mode does not survive the trip: a cutout costs traversal one comparison and a
         /// material that wants none passes on every side; the build settles which instances stop.
+        ///
+        /// **On a soft edge, the least alpha its eye meets** (`Material::getSoftEdgeFloor`), its cut
+        /// being `ALPHA_BLEND_CUTOFF` for every soft edge: one float a row, where a second would grow
+        /// every row traversal reads by sixteen bytes.
         float mAlphaReference;
 
         /// How much of the surface is there, or one for a surface that is all there. **The mode does
@@ -1060,11 +1213,22 @@ namespace Rtx::Shaders
         uint mBump;
         uint mGloss;
 
-        /// The units the four maps above are bound at (`MAP_UNIT_DETAIL_SHIFT`).
+        /// The units the four maps above are bound at (`MAP_UNIT_DETAIL_SHIFT`), and the units read apart from the
+        /// diffuse's transform (`MAP_UNITS_APART_SHIFT`).
         uint mUnits RTX_ZERO;
 
-        /// To 48 bytes, so every row starts on sixteen as the material row does.
-        uint mPadding RTX_ZERO;
+        /// The row of the units' transforms the material's maps are read through past the diffuse's point
+        /// (`GpuUnitTransforms`), or `UNIT_TRANSFORMS_NONE` where every such map is read untransformed
+        /// (`Rtx::Material::readsUnitTransforms`). Last, so the row keeps its 48 bytes.
+        uint mTransforms RTX_INIT(UNIT_TRANSFORMS_NONE);
+    };
+
+    /// **Each texture unit's transform, for the few materials whose maps past the diffuse read through one**
+    /// (`Rtx::Material::mUnitTransforms`), named from the maps' row (`GpuMaterialMaps::mTransforms`): a row of its own
+    /// for each, so the material row every hit reads keeps its 112 bytes and a scene with none holds none.
+    struct GpuUnitTransforms
+    {
+        vec4 mUnits[MATERIAL_UNITS];
     };
 
     // **The host's layout has to be the one the device reads**: this side writes these buffers, and a
@@ -1072,21 +1236,26 @@ namespace Rtx::Shaders
     // pinned separately, by the `--scalar-block-layout` the build hands the validator.
 #ifdef RTX_HOST
     static_assert(sizeof(GpuVertexColour) == 8, "GpuVertexColour must be scalar-packed on every side");
-    static_assert(sizeof(GpuMesh) == 28, "GpuMesh must be scalar-packed on every side");
+    static_assert(sizeof(GpuMesh) == 32, "GpuMesh must be scalar-packed on every side");
     static_assert(sizeof(GpuInstance) == 160, "GpuInstance must be scalar-packed on every side");
     static_assert(INSTANCE_LAMP_BODY > (MASK_EVERY_CLASS | MASK_ADDITIVE | MASK_MEDIUM),
         "the lamp body's bit stands above every ray mask's");
+    static_assert((INSTANCE_KEY_BITS & (INSTANCE_LAMP_BODY | MASK_EVERY_CLASS | MASK_ADDITIVE | MASK_MEDIUM)) == 0,
+        "the key's half stands above the lamp body's bit and every ray mask's");
     static_assert(sizeof(GpuLight) == 40, "GpuLight must be scalar-packed on every side");
+    static_assert(sizeof(GpuLampSphere) == 20, "GpuLampSphere must be scalar-packed on every side");
+    static_assert(sizeof(GpuLampChange) == 40, "GpuLampChange must be scalar-packed on every side");
     static_assert(sizeof(GpuLightGrid) == 28, "GpuLightGrid must be scalar-packed on every side");
     static_assert(sizeof(GpuLightCell) == 16, "GpuLightCell must be scalar-packed on every side");
     static_assert(sizeof(GpuLayer) == 64, "GpuLayer must be scalar-packed on every side");
     static_assert(sizeof(GpuMaterial) == 112, "GpuMaterial must be scalar-packed on every side");
     static_assert(sizeof(GpuMaterialMaps) == 48, "GpuMaterialMaps must be scalar-packed on every side");
+    static_assert(sizeof(GpuUnitTransforms) == 256, "GpuUnitTransforms must be scalar-packed on every side");
     static_assert(sizeof(GpuSprite) == 56, "GpuSprite must be scalar-packed on every side");
     static_assert(sizeof(GpuEmitter) == 40, "GpuEmitter must be scalar-packed on every side");
     static_assert(sizeof(GpuEmitterFrame) == 16, "GpuEmitterFrame must be scalar-packed on every side");
     static_assert(sizeof(GpuPresence) == 24, "GpuPresence must be scalar-packed on every side");
-    static_assert(sizeof(GpuTables) == 224, "GpuTables must be scalar-packed on every side");
+    static_assert(sizeof(GpuTables) == 240, "GpuTables must be scalar-packed on every side");
     static_assert(LAMP_LIST_ROWS % 2u == 0u, "a lamp list's rows stand two to a word");
 
 #endif

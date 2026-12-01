@@ -167,6 +167,10 @@ layout(set = SET_CHANNELS, binding = STAGE_SHAFTS, GBUFFER_STAGE_SHAFTS) uniform
 /// rows of the light table, or `LAMP_LIST_NONE`. What the lists' pass makes this frame's lists of.
 layout(set = SET_CHANNELS, binding = STAGE_LAMPS_SEEN, GBUFFER_STAGE_LAMPS_SEEN) uniform uimage2D stageLampsSeen;
 
+/// The paint of the layer that lies on the solid (`STAGE_PAINT`), where the record says one does (`STAGE_DECAL_LIES`):
+/// `storeStagePaint` says what it holds.
+layout(set = SET_CHANNELS, binding = STAGE_PAINT, GBUFFER_STAGE_PAINT) uniform uimage2D stagePaint;
+
 /// The tiles the later stages run over, which the trace appends, and the pixels the landing's stage runs
 /// over, which the bounce's appends (`STAGE_TILES`): each tile list's count in its indirect dispatch's `x`,
 /// which the frame's `GBuffer::begin` sets to nought, and each tile list `stageTileCapacity` long; each
@@ -303,10 +307,12 @@ TexCoordBlock texCoordBlockOf(uint vertex)
     return TexCoordBlock(BlockTable(frame.mTables.mTexCoordBlocks).at[vertex / VERTEX_BLOCK]);
 }
 
-/// The block a mesh's second set lives in, by the global id in the second set's own blocks.
-TexCoordBlock secondTexCoordBlockOf(uint vertex)
+/// The block a mesh's sets past the first live in where `extra`, by the global id in those sets' own blocks, and the
+/// first set's (`texCoordBlockOf`) elsewhere: one table chosen without a jump, so a read of either set is one path.
+TexCoordBlock texCoordBlockOf(uint vertex, bool extra)
 {
-    return TexCoordBlock(BlockTable(frame.mTables.mSecondTexCoordBlocks).at[vertex / VERTEX_BLOCK]);
+    const uint64_t table = extra ? frame.mTables.mExtraTexCoordBlocks : frame.mTables.mTexCoordBlocks;
+    return TexCoordBlock(BlockTable(table).at[vertex / VERTEX_BLOCK]);
 }
 
 ColourBlock colourBlockOf(uint vertex)
@@ -367,6 +373,12 @@ layout(buffer_reference, scalar, buffer_reference_align = TABLE_ALIGN_ROWS) read
     vec2 at[];
 };
 
+/// What the frame is shown at — `GpuTables::mShownExposure`.
+layout(buffer_reference, scalar, buffer_reference_align = TABLE_ALIGN_ROWS) readonly buffer ShownExposure
+{
+    float mScale;
+};
+
 GpuMesh meshAt(uint index)
 {
     return MeshTable(frame.mTables.mMeshes).at[index];
@@ -375,6 +387,12 @@ GpuMesh meshAt(uint index)
 GpuInstance instanceAt(uint index)
 {
     return InstanceTable(frame.mTables.mInstances).at[index];
+}
+
+/// What `instance` is in every run of the same content, as its draws and its ties read it (`INSTANCE_KEY_BITS`).
+uint placementKeyOf(GpuInstance instance)
+{
+    return instance.mClass & INSTANCE_KEY_BITS;
 }
 
 /// Three rows of four as the matrix they are, the mesh's own space to the world or back.
@@ -402,6 +420,12 @@ GpuMaterial materialAt(uint index)
 GpuMaterialMaps materialMapsAt(uint index)
 {
     return MaterialMapTable(frame.mTables.mMaterialMaps).at[index];
+}
+
+/// Unit `unit`'s transform in the row of the units' transforms at `row` (`GpuUnitTransforms`).
+vec4 unitTransformAt(uint row, uint unit)
+{
+    return UnitTransformTable(frame.mTables.mUnitTransforms).at[row].mUnits[unit];
 }
 
 GpuLayer layerAt(uint index)
@@ -441,6 +465,13 @@ void storeLampListWord(uint tile, uint at, uint word)
 float blueNoiseAt(uint index)
 {
     return BlueNoiseTable(frame.mTables.mBlueNoise).at[index];
+}
+
+/// The radiance the original's one is worth to the eye in this frame (`shownWhiteAt`): what a glow, a sheet and an
+/// additive blend the eye sees are carried at.
+float shownWhite()
+{
+    return shownWhiteAt(ShownExposure(frame.mTables.mShownExposure).mScale);
 }
 
 /// The lobe's two integrals at one cell of the table, cell by cell along the cosine to the eye and
@@ -539,9 +570,14 @@ layout(set = SET_PASS, binding = BIND_FOG_FIELD) uniform sampler3D fogField;
 layout(set = SET_VOLUME, binding = BIND_FOG_WAS_SCATTER) uniform sampler3D fogWasScatter;
 layout(set = SET_VOLUME, binding = BIND_FOG_WAS_SUNWARD) uniform sampler3D fogWasSunward;
 
-/// The same two as this frame's scatter pass wrote them, which is what its integrate pass reads.
+/// And what the ray to the lamp the eye's own draw held found there, as the previous frame left it
+/// (`Rtx::FogVolume::mEyeSeeing`).
+layout(set = SET_VOLUME, binding = BIND_FOG_WAS_EYE_SEEING) uniform sampler3D fogWasEyeSeeing;
+
+/// The same three as this frame's scatter pass wrote them, which is what its integrate pass reads.
 layout(set = SET_VOLUME, binding = BIND_FOG_SCATTER) uniform sampler3D fogScatter;
 layout(set = SET_VOLUME, binding = BIND_FOG_SUNWARD) uniform sampler3D fogSunward;
+layout(set = SET_VOLUME, binding = BIND_FOG_EYE_SEEING) uniform sampler3D fogEyeSeeing;
 
 /// What every lamp puts into a froxel, per steradian and with nothing standing in the way — read by
 /// the integrate pass beside the seeing above it, and by a puff for the same product.
@@ -558,17 +594,18 @@ layout(set = SET_VOLUME, binding = BIND_FOG_AIR_SUNWARD) uniform sampler3D fogVo
 layout(set = SET_VOLUME, binding = BIND_FOG_SLICE) uniform sampler3D fogSlice;
 layout(set = SET_VOLUME, binding = BIND_FOG_SLICE_SUNWARD) uniform sampler3D fogSliceSunward;
 
-/// The three answers `fogSunward` holds, with the neighbours across the screen averaged in exactly as the
-/// integrate pass averages them for the air — its `sliceAt` says why — which is what a puff of smoke is lit
-/// by at a point, `puffLight` being the one thing in the trace that wants a froxel's own answer rather than
+/// The three answers `fogSunward` holds, as the integrate pass takes them for the air — its `sliceAt` says
+/// which it averages over neighbours and why — which is what a puff of smoke is lit by at a point, `puffLight` being the one thing in the trace that wants a froxel's own answer rather than
 /// a column's integral of it.
 layout(set = SET_VOLUME, binding = BIND_FOG_SEEING) uniform sampler3D fogSeeing;
 
-/// The same eight, as the pass that fills each one writes it.
+/// The same nine, as the pass that fills each one writes it.
 layout(set = SET_VOLUME, binding = BIND_FOG_SCATTER_TARGET, FOG_HISTORY_FORMAT)
     uniform writeonly image3D fogScatterTarget;
 layout(set = SET_VOLUME, binding = BIND_FOG_SUNWARD_TARGET, FOG_HISTORY_FORMAT)
     uniform writeonly image3D fogSunwardTarget;
+layout(set = SET_VOLUME, binding = BIND_FOG_EYE_SEEING_TARGET, FOG_EYE_SEEING_FORMAT)
+    uniform writeonly image3D fogEyeSeeingTarget;
 layout(set = SET_VOLUME, binding = BIND_FOG_LAMPS_TARGET, FOG_VOLUME_FORMAT) uniform writeonly image3D fogLampsTarget;
 layout(set = SET_VOLUME, binding = BIND_FOG_AIR_TARGET, FOG_VOLUME_FORMAT) uniform writeonly image3D fogVolumeAirTarget;
 layout(set = SET_VOLUME, binding = BIND_FOG_AIR_SUNWARD_TARGET, FOG_SUNWARD_FORMAT)

@@ -53,9 +53,14 @@ const uint SEED_INDIRECT_LIGHT = SEED_SHEET_SIDE + 1u;
 const uint SEED_LAMPS_PANE_DEEPER = SEED_INDIRECT_LIGHT + 1u;
 
 /// Which of them the `layer`th peeled surface draws its lamps from, counting the nearest as nought.
+///
+/// **A layer past `PEEL_LAYERS` draws the last one's**, so the block stays as wide as the layers whose rays are
+/// traced: what a deeper layer draws its rays would ask the froxel it stands in instead (`seenInAirOf`), and the
+/// draws it shares with a nearer layer are made at another surface.
 uint paneSeed(uint layer)
 {
-    return layer == 0u ? SEED_LAMPS_PANE : SEED_LAMPS_PANE_DEEPER + layer - 1u;
+    const uint drawn = min(layer, PEEL_LAYERS - 1u);
+    return drawn == 0u ? SEED_LAMPS_PANE : SEED_LAMPS_PANE_DEEPER + drawn - 1u;
 }
 
 /// And one for what each layer of the peel sees of the ambient, a block `PEEL_LAYERS` wide after
@@ -64,7 +69,7 @@ const uint SEED_AMBIENT_PANE = SEED_LAMPS_PANE_DEEPER + (PEEL_LAYERS - 1u);
 
 uint paneAmbientSeed(uint layer)
 {
-    return SEED_AMBIENT_PANE + layer;
+    return SEED_AMBIENT_PANE + min(layer, PEEL_LAYERS - 1u);
 }
 
 /// And one for which half of a glossy surface the eye's bounce samples, its lobe or its diffuse.
@@ -123,6 +128,10 @@ const uint MORE_BOUNCE_RAY_SEEDS = 5u;
 /// Past the bounce rays' blocks: which of the four tiles nearest a pixel's place on the frame before it reads the
 /// lamp list of (`lampListOf`).
 const uint SEED_LAMP_LIST_PICK = SEED_MORE_BOUNCE_RAYS + (MAX_BOUNCE_RAYS - 1u) * MORE_BOUNCE_RAY_SEEDS;
+
+/// The eye's own lamp seeing's rounding (`Rtx::FogVolume::mEyeSeeing`), one of the rounding block's but past the
+/// lamp list's pick, so no sequence before it moved.
+const uint SEED_FOG_EYE_SEEING_ROUNDING = SEED_LAMP_LIST_PICK + 1u;
 
 /// The sequences bounce ray `ray` of the eye's surface draws from, counting the first as nought, and
 /// its landing's: the first keeps the seeds the one bounce always had.

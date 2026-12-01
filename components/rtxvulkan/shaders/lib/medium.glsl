@@ -80,7 +80,8 @@ Crossing crossingOf(Candidate candidate, TriangleEdges edges, vec3 direction, fl
     // One path: an untextured shell names `TEXTURE_NEUTRAL`, whose one texel is white, and a shell
     // with a dark map and no base map shows its dark map, as the rockslide's dust does.
     crossing.mTexel = sampleDiffuse(crossing.mMaterial.mDiffuse, point)
-        * darkAt(crossing.mMaterial, mesh, crossing.mCorner, candidate.mBary, point, crossing.mCone, coneWidth, false);
+        * darkAt(crossing.mMaterial, crossing.mInstance.mMaterial, mesh, crossing.mCorner, candidate.mBary, point,
+            crossing.mCone, coneWidth, false);
 
     // And the detail and the decal maps past it, as `resolve` lays them, untinted: the walk tints the whole texel.
     if ((crossing.mMaterial.mFlags & MATERIAL_MOD_MAPS) != 0u)
@@ -148,7 +149,7 @@ struct Gathered
     uint mBlocked;
 
     /// The plane of the crossing that hid the most, which is the one side the layer is given,
-    /// how much it hid, how far off it was and which instance it was.
+    /// how much it hid, how far off it was and which placement it was, by its key (`INSTANCE_KEY_BITS`).
     vec3 mCoveringNormal;
     float mCoveringAlpha;
     float mCoveringAt;
@@ -251,7 +252,7 @@ Gathered gatherAlong(vec3 origin, vec3 direction, float limit, Cone cone, Gather
                 * alpha;
             const bool lit = frame.mLitEnvironmentMaps != 0u;
             gathered.mSheet = addShare(gathered.mSheet, sharePart(lit ? vec3(0.0) : sheet));
-            gathered.mUnlit = addShare(gathered.mUnlit, sharePart(lit ? sheet / SUNLIT_WHITE : vec3(0.0)));
+            gathered.mUnlit = addShare(gathered.mUnlit, sharePart(lit ? sheet : vec3(0.0)));
         }
         gathered.mCoverage = addShare(gathered.mCoverage, sharePart(alpha));
         gathered.mCoveredAt = addShare(gathered.mCoveredAt, sharePart(at / limit * alpha));
@@ -259,15 +260,17 @@ Gathered gatherAlong(vec3 origin, vec3 direction, float limit, Cone cone, Gather
             gathered.mBlocked = addShare(gathered.mBlocked, blockedBy(alpha));
 
         // **By what it hid and not by what it was lit by**: an unlit crossing decides the whole of what the
-        // pixel shows.
+        // pixel shows. Coincident sheets are settled by their keys, which the order the placements arrived in
+        // does not move as it moves their slots.
+        const uint key = placementKeyOf(crossing.mInstance);
         const bool tied = alpha == gathered.mCoveringAlpha && alpha > 0.0
-            && (at < gathered.mCoveringAt || (at == gathered.mCoveringAt && candidate.mInstance < gathered.mCovering));
+            && (at < gathered.mCoveringAt || (at == gathered.mCoveringAt && key < gathered.mCovering));
         if (alpha > gathered.mCoveringAlpha || tied)
         {
             gathered.mCoveringAlpha = alpha;
             gathered.mCoveringNormal = plane;
             gathered.mCoveringAt = at;
-            gathered.mCovering = candidate.mInstance;
+            gathered.mCovering = key;
         }
     }
 
@@ -323,12 +326,10 @@ PuffLayer mediumAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Con
 
     const GatheredLight lit = gatheredLight(pixel, origin, direction, limit, gathered);
 
-    // The unit cancels in a ratio of two sums, so neither is scaled back.
-    //
-    // **The glow is not scaled by `EMISSIVE_INTENSITY`**, as a surface's and a sheet's are: the Ghostfence
-    // is a medium that glows, and at that scale a night's exposure washes it to white and loses the orbs
-    // painted on it.
-    layer.mColour = (vec3(gathered.mUnlit) * lit.mLight + vec3(gathered.mGlowed)) / float(gathered.mCoverage)
+    // The unit cancels in a ratio of two sums, so neither is scaled back. The glow as the eye sees it
+    // (`shownWhite`), as a pane's is.
+    layer.mColour
+        = (vec3(gathered.mUnlit) * lit.mLight + vec3(gathered.mGlowed) * shownWhite()) / float(gathered.mCoverage)
         * lit.mReaching;
     layer.mCoveredAt = lit.mSeen;
     layer.mWeight = float(gathered.mCoverage) / SHARE_UNIT;
@@ -345,7 +346,7 @@ PuffLayer mediumAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Con
 ///
 /// **Each crossing is what its material states, times its alpha**: the texture's colour under the tint the
 /// vertex colour or the material gives it, and the material's glow (where the game's white ambient for an
-/// effect landed, `Rtx::SurfaceDescription::mAmbientOverride`) in `EMISSIVE_INTENSITY`.
+/// effect landed, `Rtx::SurfaceDescription::mAmbientOverride`) and the sheet as the eye sees them (`shownWhite`).
 
 ///
 /// @param pixel the traced pixel, which names the froxel column the light is read from.
@@ -361,7 +362,7 @@ vec3 additiveAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Cone c
     // `texel * alpha * (tint * light + glow)` summed over the crossings, which is the rasterizer's own
     // sum under the one light. The sheets are added past that, each by its own crossing's alpha, as
     // `objects.frag` adds `envMap` after its lighting.
-    return (vec3(gathered.mUnlit) * lit.mLight + vec3(gathered.mGlowed) * EMISSIVE_INTENSITY + vec3(gathered.mSheet))
+    return (vec3(gathered.mUnlit) * lit.mLight + (vec3(gathered.mGlowed) + vec3(gathered.mSheet)) * shownWhite())
         / SHARE_UNIT * lit.mReaching;
 }
 

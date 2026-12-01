@@ -418,10 +418,9 @@ PuffLayer spritesAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Co
             // path — so a puff seen down a slope kept a third more of itself than the air left it.
             const float reaching = exp(-fogColumnOver(air, crossing.mSeen) * measured.mBand);
 
-            // **No gain, deliberately.** The blend the file asks for says how much light the sprite adds;
-            // `SUNLIT_WHITE` only carries the original's scale, where a fully lit surface reached one, onto this
-            // renderer's. A flame comes out tens of times the mean of its room because that is what a flame is,
-            // and the exposure downstream decides where it lands.
+            // **No gain, deliberately.** The blend the file asks for says how much light the sprite adds, in the
+            // original's units, where a fully lit surface reached one; the eye sees it at `SHOWN_WHITE`'s
+            // (`shownWhite`), so a flame is shown at the one value at every hour, as the rasterizer adds it.
             //
             // **And it absorbs as much as it emits, per channel**, which makes the screen in the accumulator
             // exact for a stack: what one sprite adds is what it always added, and twenty saturate at the white
@@ -507,7 +506,7 @@ PuffLayer spritesAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Co
         layer.mWeight = coverage;
     }
 
-    layer.mAdded = (1.0 - addedThrough) * SUNLIT_WHITE;
+    layer.mAdded = (1.0 - addedThrough) * shownWhite();
 
     return layer;
 }
@@ -519,18 +518,24 @@ PuffLayer spritesAlong(uvec2 pixel, vec3 origin, vec3 direction, float limit, Co
 ///
 /// **What it gives up is the depth**, and only where both walks found something on one pixel: rain a few
 /// units out and a cloud two thousand away come to one mean the air is split at.
+///
+/// **A layer with nothing in it hands the other back to the bit**, which is what lets a tile walk the medium
+/// where it has none to find: an unbinned tile does (`presenceAt`), and a misjudged list is slow and not wrong
+/// (`SpriteListSize`). So the mean is a `mix` by the second's share, which is `x (1 - a) + y a` on every device
+/// (`spirvpin.hpp`) and exact at nought and one, and the share is set at either end rather than divided out: a
+/// sum over its own weight, a division the device rounds, came back an ulp off the colour it was weighed from on
+/// AMD's Windows driver, and on NVIDIA's once an edit elsewhere moved the compile.
 PuffLayer mergedPuffs(PuffLayer first, PuffLayer second)
 {
     const float weight = first.mWeight + second.mWeight;
+    const float share = !(second.mWeight > 0.0) ? 0.0 : !(first.mWeight > 0.0) ? 1.0 : second.mWeight / weight;
 
     PuffLayer layer;
     layer.mAdded = first.mAdded + second.mAdded;
     layer.mTransmittance = first.mTransmittance * second.mTransmittance;
     layer.mWeight = weight;
-    layer.mColour
-        = weight > 0.0 ? (first.mColour * first.mWeight + second.mColour * second.mWeight) / weight : vec3(0.0);
-    layer.mCoveredAt
-        = weight > 0.0 ? (first.mCoveredAt * first.mWeight + second.mCoveredAt * second.mWeight) / weight : 0.0;
+    layer.mColour = mix(first.mColour, second.mColour, share);
+    layer.mCoveredAt = mix(first.mCoveredAt, second.mCoveredAt, share);
 
     return layer;
 }

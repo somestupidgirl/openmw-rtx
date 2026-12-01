@@ -54,8 +54,9 @@ namespace Rtx
     /// to write again. A slot is never moved and never closed up, because a hit reads its slot
     /// index back. The two change lists are the whole of what a backend rewrites: a world is tens
     /// of thousands of placements and a frame changes hundreds. An arrival takes the lowest free
-    /// slot and never the last one freed, because the slot settles a tie between coincident sheets
-    /// and the order a sweep drops slots in is a hash of node addresses.
+    /// slot and never the last one freed, because the order a sweep drops slots in is a hash of node
+    /// addresses, which would lay one run's arrivals out another way in the next. The trace's draws
+    /// and its tie between coincident sheets read `MeshInstance::mKey`, not the slot.
     ///
     /// **The counts are kept here, by the row that changed.** What a placement counts as is decided
     /// by its material's traversal facts, its class and its opacity, all of which this table is the
@@ -83,14 +84,14 @@ namespace Rtx
         void fade(PlacementIndex slot, float opacity);
 
         /// Moves the placement in `slot`, and says whether that changed anything. A transform equal
-        /// to the one already there writes nothing, which is the ordinary case. The walk's alone,
-        /// as `fade` is.
-        bool move(PlacementIndex slot, const osg::Matrixf& transform);
+        /// to the one already there writes nothing, which is the ordinary case. Its stander's alone,
+        /// as `drop` is: the walk's for what the graph moved, the ring's for a billboard it turns.
+        bool move(PlacementIndex slot, const osg::Matrixf& transform, Stander by);
 
         /// Puts the placement in `slot` at `transform` as though it had always stood there: no
         /// motion, so a history at its new pixels is the old place's and is refused. What the game
         /// put somewhere else in one step — a door, a teleport — and not what walked there. The
-        /// walk's alone, as `move` is.
+        /// walk's alone: the ring stands nothing the game jumps.
         bool jump(PlacementIndex slot, const osg::Matrixf& transform);
 
         /// Says every row wearing `material` now wears `worn` and has to be written again — the

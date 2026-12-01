@@ -59,6 +59,9 @@ namespace Rtx
         /// Where the air in front of this camera is integrated, before the trace reads it. Sized to
         /// the camera, as the channels are, and so the chain's and not the pass's.
         const FogVolume& mFogVolume;
+
+        /// What the frame is shown at, one float (`TraceRecording::mExposure`): `GpuTables::mShownExposure`.
+        const Buffer& mExposure;
     };
 
     /// What a trace can be told at compile time, and so what keys a pipeline. Each is only ever
@@ -192,6 +195,7 @@ namespace Rtx
         {
             Visibility,
             Water,
+            Paint,
             Direct,
             Media,
             Panes,
@@ -261,7 +265,7 @@ namespace Rtx
         using TupleKernels = std::array<const ComputePipeline<Shaders::StageConstants>*, VisibilityVariant::sCount>;
 
         /// How many of `Kernel` are the trace's stages: `Visibility` to `Unbounced`.
-        static constexpr std::size_t sStageCount = 8;
+        static constexpr std::size_t sStageCount = 9;
 
         /// `stage`'s kernel for `variant`, which `variantFor` answered.
         static const ComputePipeline<Shaders::StageConstants>& kernelOf(

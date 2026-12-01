@@ -930,7 +930,7 @@ namespace Rtx::Testing
         /// The glow the mode names is the material's own glow said another way.
         ///
         /// **Two frames rather than a figure**, because what a glow is worth depends on the
-        /// ambient, the sky and `EMISSIVE_INTENSITY` — and none of that is what this is about. A
+        /// ambient, the sky and `shownWhite` — and none of that is what this is about. A
         /// material carrying the colour and a mesh carrying it are the same surface, so the two
         /// renders are the same frame.
         TEST_F(RtxVisibilityTest, aVertexGlowIsTheMaterialsOwnEmissiveColourSaidPerVertex)
@@ -990,8 +990,8 @@ namespace Rtx::Testing
         /// **The centre pixel is exact and the corners say which way the sheet is turned.** A ray
         /// straight down the axis reflects straight back, which lands on the middle of the sheet —
         /// the bilinear mean of all four quadrants, `(0.5, 0.5, 0.5)` — so what the sheet adds
-        /// there is `SUNLIT_WHITE * 0.5 * tint`, which under a tint of `(1, 0.5, 0.25)` is
-        /// `SUNLIT_WHITE * (0.5, 0.25, 0.125)`. A ray up and to the right of the axis reflects
+        /// there is `shownWhite * 0.5 * tint`, which under a tint of `(1, 0.5, 0.25)` is
+        /// `shownWhite * (0.5, 0.25, 0.125)`. A ray up and to the right of the axis reflects
         /// up and to the right, which lands past the middle in `u` and in `v`: more of the second
         /// column than a ray up and to the left reads, which is more green, and more of the second
         /// row than a ray down and to the left reads, which is more blue. Under the tint every
@@ -1046,9 +1046,9 @@ namespace Rtx::Testing
             };
 
             const osg::Vec3f middle = addedAt(centre / 4);
-            EXPECT_NEAR(middle.x(), Shaders::SUNLIT_WHITE * 0.5f, 1.0e-3f);
-            EXPECT_NEAR(middle.y(), Shaders::SUNLIT_WHITE * 0.25f, 1.0e-3f);
-            EXPECT_NEAR(middle.z(), Shaders::SUNLIT_WHITE * 0.125f, 1.0e-3f);
+            EXPECT_NEAR(middle.x(), shownWhite() * 0.5f, 1.0e-3f);
+            EXPECT_NEAR(middle.y(), shownWhite() * 0.25f, 1.0e-3f);
+            EXPECT_NEAR(middle.z(), shownWhite() * 0.125f, 1.0e-3f);
 
             const osg::Vec3f upRight = addedAt(std::size_t{ 3 } * size + 29);
             const osg::Vec3f upLeft = addedAt(std::size_t{ 3 } * size + 3);
@@ -1058,8 +1058,8 @@ namespace Rtx::Testing
 
             // **Lit, the sheet is colour the light falls on**, as `apply lighting to environment
             // maps` makes it under the rasterizer: the albedo is the wall's and the sheet's own
-            // colour, the light it added above over `SUNLIT_WHITE`, held at one; and it adds no
-            // light of its own.
+            // colour, the light it added above over what the eye sees the original's one as (`shownWhite`), held at
+            // one; and it adds no light of its own.
             std::vector<float> litAlbedo;
             std::vector<float> plainAlbedo;
             render(true, litAlbedo, true, SurfaceView::Albedo);
@@ -1067,7 +1067,7 @@ namespace Rtx::Testing
             for (const std::size_t pixel : { centre / 4, std::size_t{ 3 } * size + 29, std::size_t{ 29 } * size + 3 })
                 for (std::size_t channel = 0; channel < 3; ++channel)
                 {
-                    const float added = addedAt(pixel)[static_cast<std::int32_t>(channel)] / Shaders::SUNLIT_WHITE;
+                    const float added = addedAt(pixel)[static_cast<std::int32_t>(channel)] / shownWhite();
                     const float plain = plainAlbedo[pixel * 4 + channel];
                     EXPECT_NEAR(litAlbedo[pixel * 4 + channel], std::min(plain + added, 1.0f), 1e-5f)
                         << "pixel " << pixel << " channel " << channel;
@@ -1155,7 +1155,7 @@ namespace Rtx::Testing
                 const Frame frame = shoot(scene, std::span(&ladder.mData, 1), camera, size);
                 EXPECT_EQ(frame.mHits, 25u);
 
-                return ladderLevel(frame.at(centre) / Shaders::SUNLIT_WHITE);
+                return ladderLevel(frame.at(centre) / shownWhite());
             };
 
             const std::array<osg::Vec3f, 4> flat = fannedBy(0.0f);
@@ -1223,7 +1223,7 @@ namespace Rtx::Testing
                 scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
 
                 const Frame frame = shoot(scene, std::span(&ladder.mData, 1), camera, size);
-                return ladderLevel(frame.at(centre) / Shaders::EMISSIVE_INTENSITY);
+                return ladderLevel(frame.at(centre) / shownWhite());
             };
 
             const float headOn = std::log2(camera.mEyes.mWorld.mSpreadAngle * away);
@@ -1267,14 +1267,15 @@ namespace Rtx::Testing
             const std::array<osg::Vec2f, 4> onRed{ osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f),
                 osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f) };
 
-            const auto albedoUnder = [&](TextureIndex darkSlot, std::uint8_t unit, std::uint32_t unitStreams) {
+            const auto albedoUnder = [&](TextureIndex darkSlot, std::uint8_t unit, std::uint32_t unitStreams,
+                                         const osg::Vec4f& diffuseTransform = osg::Vec4f(1.0f, 1.0f, 0.0f, 0.0f)) {
                 SceneDesc scene(identities);
                 const MeshIndex mesh = Testing::addMesh(scene,
                     MeshArrays{
                         .mPositions = sWallQuad,
                         .mTexCoords = sQuadUv,
-                        .mSecondTexCoords = onRed,
-                        .mUnitStreams = unitStreams,
+                        .mExtraTexCoords = onRed,
+                        .mUnitSets = unitStreams,
                         .mIndices = sQuadIndices,
                     });
                 const TextureIndex diffuse = scene.textures().add(VFS::Path::NormalizedView("grey.dds"));
@@ -1282,11 +1283,13 @@ namespace Rtx::Testing
                 const TextureIndex darkSheet = scene.textures().add(VFS::Path::NormalizedView("sheet.dds"));
                 EXPECT_EQ(darkFlat, TextureIndex(1));
                 EXPECT_EQ(darkSheet, TextureIndex(2));
-                const MaterialIndex material = scene.addMaterial(Material{
+                Material dimmed{
                     .mDiffuse = diffuse,
                     .mDark = darkSlot,
                     .mDarkUnit = unit,
-                });
+                };
+                dimmed.mUnitTransforms[0] = diffuseTransform;
+                const MaterialIndex material = scene.addMaterial(dimmed);
                 scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
 
                 const Frame frame = shoot(scene, textures, camera, size, Shot{ .mShow = SurfaceView::Albedo });
@@ -1303,13 +1306,21 @@ namespace Rtx::Testing
             EXPECT_EQ(albedoUnder(TextureIndex(2), 0, 0), (std::array<std::int32_t, 3>{ 137, 137, 137 }));
 
             // The sheet on the second set, at a unit that reads it: red everywhere.
-            EXPECT_EQ(albedoUnder(TextureIndex(2), 1, 1u << 1), (std::array<std::int32_t, 3>{ 188, 0, 0 }));
+            EXPECT_EQ(albedoUnder(TextureIndex(2), 1, 1u << 2), (std::array<std::int32_t, 3>{ 188, 0, 0 }));
 
             // And at a unit the mesh says reads the first set, the second set is not read.
             EXPECT_EQ(albedoUnder(TextureIndex(2), 1, 0), (std::array<std::int32_t, 3>{ 137, 137, 137 }));
 
+            // **A dark map's unit apart from the diffuse's reads its own point**, with no maps' row to say so: the
+            // diffuse moved a quarter back each way would read the red quadrant's middle, and the dark map, unmoved,
+            // reads the middle of the sheet still.
+            const osg::Vec4f quarterBack(1.0f, 1.0f, -0.25f, -0.25f);
+            EXPECT_EQ(albedoUnder(TextureIndex(2), 1, 0, quarterBack), (std::array<std::int32_t, 3>{ 137, 137, 137 }));
+            EXPECT_EQ(albedoUnder(TextureIndex(2), 0, 0, quarterBack), (std::array<std::int32_t, 3>{ 188, 0, 0 }))
+                << "at the diffuse's own unit, at its point";
+
             // **A glow map reads the set its own unit reads too**, as the draugrs' eyes do. With no
-            // light, what the wall shows is its glow alone, `EMISSIVE_INTENSITY` times the texel:
+            // light, what the wall shows is its glow alone, `shownWhite` times the texel:
             // the red quadrant whole on the second set, and the middle of all four on the first.
             Shaders::VisibilityConstants unlit = camera;
             unlit.mSkyHorizon = osg::Vec3f();
@@ -1322,8 +1333,8 @@ namespace Rtx::Testing
                     MeshArrays{
                         .mPositions = sWallQuad,
                         .mTexCoords = sQuadUv,
-                        .mSecondTexCoords = onRed,
-                        .mUnitStreams = unitStreams,
+                        .mExtraTexCoords = onRed,
+                        .mUnitSets = unitStreams,
                         .mIndices = sQuadIndices,
                     });
                 const TextureIndex diffuse = scene.textures().add(VFS::Path::NormalizedView("grey.dds"));
@@ -1337,13 +1348,13 @@ namespace Rtx::Testing
                 return osg::Vec3f(frame.at(centre), frame.at(centre + 1), frame.at(centre + 2));
             };
 
-            const osg::Vec3f onSecond = glowUnder(1, 1u << 1);
-            EXPECT_EQ(onSecond, osg::Vec3f(Shaders::EMISSIVE_INTENSITY, 0.0f, 0.0f)) << "the glow read the first set";
+            const osg::Vec3f onSecond = glowUnder(1, 1u << 2);
+            EXPECT_EQ(onSecond, osg::Vec3f(shownWhite(), 0.0f, 0.0f)) << "the glow read the first set";
 
             // The sampler weighs the four texels in fixed point, which moves the middle by parts in a
             // hundred thousand.
             const osg::Vec3f onFirst = glowUnder(1, 0);
-            const float middle = 0.5f * Shaders::EMISSIVE_INTENSITY;
+            const float middle = 0.5f * shownWhite();
             for (std::int32_t channel = 0; channel < 3; ++channel)
                 EXPECT_NEAR(onFirst[channel], middle, 1e-4f * middle) << "channel " << channel;
         }
@@ -1377,13 +1388,22 @@ namespace Rtx::Testing
             const std::array<osg::Vec2f, 4> onRed{ osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f),
                 osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f) };
 
+            // Two sets past the first, set after set: the green quadrant's middle, then the red's.
+            const std::array<osg::Vec2f, 8> onGreenThenRed{ osg::Vec2f(0.75f, 0.25f), osg::Vec2f(0.75f, 0.25f),
+                osg::Vec2f(0.75f, 0.25f), osg::Vec2f(0.75f, 0.25f), osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f),
+                osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f) };
+
+            const osg::Vec4f identity(1.0f, 1.0f, 0.0f, 0.0f);
             struct Laid
             {
                 TextureIndex mDetail = sNoRow;
                 TextureIndex mDecal = sNoRow;
                 std::uint8_t mDecalUnit = 0;
-                std::uint32_t mUnitStreams = 0;
+                std::uint32_t mUnitSets = 0;
                 osg::Vec3f mTint{ 1.0f, 1.0f, 1.0f };
+                std::span<const osg::Vec2f> mExtra = {};
+                osg::Vec4f mDiffuseTransform{ 1.0f, 1.0f, 0.0f, 0.0f };
+                osg::Vec4f mDecalTransform{ 1.0f, 1.0f, 0.0f, 0.0f };
             };
             const auto albedoUnder = [&](const Laid& laid) {
                 SceneDesc scene(identities);
@@ -1391,21 +1411,25 @@ namespace Rtx::Testing
                     MeshArrays{
                         .mPositions = sWallQuad,
                         .mTexCoords = sQuadUv,
-                        .mSecondTexCoords = onRed,
-                        .mUnitStreams = laid.mUnitStreams,
+                        .mExtraTexCoords = laid.mExtra.empty() ? std::span<const osg::Vec2f>(onRed) : laid.mExtra,
+                        .mUnitSets = laid.mUnitSets,
                         .mIndices = sQuadIndices,
                     });
                 const TextureIndex diffuse = scene.textures().add(VFS::Path::NormalizedView("grey.dds"));
                 EXPECT_EQ(scene.textures().add(VFS::Path::NormalizedView("detail.dds")), TextureIndex(1));
                 EXPECT_EQ(scene.textures().add(VFS::Path::NormalizedView("decal.dds")), TextureIndex(2));
                 EXPECT_EQ(scene.textures().add(VFS::Path::NormalizedView("sheet.dds")), TextureIndex(3));
-                const MaterialIndex material = scene.addMaterial(Material{
+                Material worn{
                     .mDiffuse = diffuse,
                     .mDetail = laid.mDetail,
                     .mDecal = laid.mDecal,
                     .mDecalUnit = laid.mDecalUnit,
                     .mDiffuseColour = laid.mTint,
-                });
+                };
+                worn.mUnitTransforms[0] = laid.mDiffuseTransform;
+                if (laid.mDecalUnit != 0)
+                    worn.mUnitTransforms[laid.mDecalUnit] = laid.mDecalTransform;
+                const MaterialIndex material = scene.addMaterial(worn);
                 scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
 
                 const Frame frame = shoot(scene, textures, camera, size, Shot{ .mShow = SurfaceView::Albedo });
@@ -1433,21 +1457,120 @@ namespace Rtx::Testing
                 osg::componentMultiply(detailed, tint) * (1.0f - alpha) + red * alpha, 1e-5f);
 
             // On the second set, at a unit that reads it: the red quadrant, alpha one, laid whole.
-            expectNear(
-                albedoUnder({ .mDecal = TextureIndex(3), .mDecalUnit = 1, .mUnitStreams = 1u << 1 }), red, 1e-6f);
+            expectNear(albedoUnder({ .mDecal = TextureIndex(3), .mDecalUnit = 1, .mUnitSets = 1u << 2 }), red, 1e-6f);
 
             // At a unit the mesh says reads the first set, the middle of the sheet: a half in every channel, alpha
             // one. The sampler weighs the four texels in fixed point, which moves the middle by parts in a hundred
             // thousand.
             expectNear(
                 albedoUnder({ .mDecal = TextureIndex(3), .mDecalUnit = 1 }), osg::Vec3f(0.5f, 0.5f, 0.5f), 1e-4f);
+
+            // **Each unit reads the set its two bits name**, the third set as well as the second: green on the first
+            // set past the first, red on the second.
+            const osg::Vec3f green(0.0f, 1.0f, 0.0f);
+            expectNear(
+                albedoUnder(
+                    { .mDecal = TextureIndex(3), .mDecalUnit = 2, .mUnitSets = 1u << 4, .mExtra = onGreenThenRed }),
+                green, 1e-6f);
+            expectNear(
+                albedoUnder(
+                    { .mDecal = TextureIndex(3), .mDecalUnit = 2, .mUnitSets = 2u << 4, .mExtra = onGreenThenRed }),
+                red, 1e-6f);
+
+            // **A unit is read through its own transform and not the diffuse's**, as a replacer's window scrolls its
+            // light on the base set while its frame stands on another: the diffuse's moved a half across onto green,
+            // and the decal stays on red; its own moved the same way moves it onto green.
+            const osg::Vec4f halfAcross(1.0f, 1.0f, 0.5f, 0.0f);
+            expectNear(albedoUnder({ .mDecal = TextureIndex(3),
+                           .mDecalUnit = 1,
+                           .mUnitSets = 1u << 2,
+                           .mDiffuseTransform = halfAcross,
+                           .mDecalTransform = identity }),
+                red, 1e-6f);
+            expectNear(albedoUnder({ .mDecal = TextureIndex(3),
+                           .mDecalUnit = 1,
+                           .mUnitSets = 1u << 2,
+                           .mDiffuseTransform = identity,
+                           .mDecalTransform = halfAcross }),
+                green, 1e-6f);
+
+            // Both moved alike, on another set than the diffuse's: through the transform they share, onto green.
+            expectNear(albedoUnder({ .mDecal = TextureIndex(3),
+                           .mDecalUnit = 1,
+                           .mUnitSets = 1u << 2,
+                           .mDiffuseTransform = halfAcross,
+                           .mDecalTransform = halfAcross }),
+                green, 1e-6f);
+
+            // And on the first set too, where it would otherwise share the diffuse's point: the middle of the sheet a
+            // quarter back each way is the red quadrant's middle.
+            expectNear(albedoUnder({ .mDecal = TextureIndex(3),
+                           .mDecalUnit = 1,
+                           .mDecalTransform = osg::Vec4f(1.0f, 1.0f, -0.25f, -0.25f) }),
+                red, 1e-6f);
+        }
+
+        /// **A material's row of transforms follows its rewrites in a standing scene**: taken when a map it holds is
+        /// read through a transform, rewritten when that transform moves, given back when it reads none, and taken
+        /// again. A decal on the second set over the quadrant sheet shows which: untransformed the red quadrant's
+        /// middle, a half across the green's, a half up the blue's.
+        TEST_F(RtxVisibilityTest, aMaterialsRowOfTransformsFollowsItsRewrites)
+        {
+            SceneIdentities identities;
+            constexpr std::uint32_t size = 33;
+            constexpr std::size_t centre = centreValueOf(size);
+
+            TestTexture sheet;
+            paintFlat(sheet, 2, sQuadrants, "sheet");
+            sheet.mData.mSlot = TextureIndex(1);
+            const std::array<TextureData, 2> textures{ describeTexel(sGreyTexel, TextureIndex(0)), sheet.mData };
+            const Shaders::VisibilityConstants camera = Testing::makeCamera(
+                osg::Vec3f(0.0f, -100.0f, 0.0f), osg::Vec3f(0.0f, 0.0f, 0.0f), 60.0f, size, size, 10000.0f);
+            const std::array<osg::Vec2f, 4> onRed{ osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f),
+                osg::Vec2f(0.25f, 0.25f), osg::Vec2f(0.25f, 0.25f) };
+
+            SceneDesc scene(identities);
+            const MeshIndex mesh = Testing::addMesh(scene,
+                MeshArrays{
+                    .mPositions = sWallQuad,
+                    .mTexCoords = sQuadUv,
+                    .mExtraTexCoords = onRed,
+                    .mUnitSets = 1u << 2,
+                    .mIndices = sQuadIndices,
+                });
+            Material decaled{
+                .mDiffuse = scene.textures().add(VFS::Path::NormalizedView("grey.dds")),
+                .mDecal = scene.textures().add(VFS::Path::NormalizedView("sheet.dds")),
+                .mDecalUnit = 1,
+            };
+            const MaterialIndex material = scene.addMaterial(decaled);
+            scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = material });
+
+            const auto decalUnder = [&](const osg::Vec4f& transform, const bool standing) {
+                decaled.mUnitTransforms[1] = transform;
+                scene.setMaterial(material, decaled);
+                const Frame frame = shoot(
+                    scene, textures, camera, size, Shot{ .mShow = SurfaceView::Albedo, .mSetScene = !standing });
+                return osg::Vec3f(frame.at(centre), frame.at(centre + 1), frame.at(centre + 2));
+            };
+            const osg::Vec4f identity(1.0f, 1.0f, 0.0f, 0.0f);
+            const osg::Vec4f halfAcross(1.0f, 1.0f, 0.5f, 0.0f);
+            const osg::Vec4f halfUp(1.0f, 1.0f, 0.0f, 0.5f);
+            const osg::Vec3f red(1.0f, 0.0f, 0.0f);
+            const osg::Vec3f green(0.0f, 1.0f, 0.0f);
+            const osg::Vec3f blue(0.0f, 0.0f, 1.0f);
+
+            EXPECT_EQ(decalUnder(halfAcross, false), green) << "the row taken";
+            EXPECT_EQ(decalUnder(halfUp, true), blue) << "the row rewritten";
+            EXPECT_EQ(decalUnder(identity, true), red) << "the row given back";
+            EXPECT_EQ(decalUnder(halfAcross, true), green) << "a row taken again";
         }
 
         /// A bump map moves where the environment sheet is read and dims it, and a gloss map scales it, as
         /// `objects.frag` reads both beside an environment map.
         ///
         /// **At the centre pixel the eye's reflection lands on the middle of the quadrant sheet** (the sheet test),
-        /// `(0.5, 0.5, 0.5)`, added as `SUNLIT_WHITE * 0.5 * tint`. A bump texel of red one and green nought moves
+        /// `(0.5, 0.5, 0.5)`, added as `shownWhite * 0.5 * tint`. A bump texel of red one and green nought moves
         /// that by the matrix's first column, `(m00, m10)`, as `rg * bumpMapMatrix` reads an `osg::Matrix2` handed
         /// over unchanged: `(0, 0.25)` lands on `v = 0.75`, the sheet's second row, half blue and half white,
         /// `(0.5, 0.5, 1)`. Its blue of one dims the sheet by `clamp(1 * -0.5 + 1)`, a half in display encoding,
@@ -1509,9 +1632,8 @@ namespace Rtx::Testing
                 const osg::Vec3f added = radianceUnder(sheeted) - bare;
                 for (std::int32_t channel = 0; channel < 3; ++channel)
                 {
-                    const float wanted = Shaders::SUNLIT_WHITE * read[channel] * tint[channel];
-                    EXPECT_NEAR(added[channel], wanted, 1e-4f * Shaders::SUNLIT_WHITE)
-                        << what << ", channel " << channel;
+                    const float wanted = shownWhite() * read[channel] * tint[channel];
+                    EXPECT_NEAR(added[channel], wanted, 1e-4f * shownWhite()) << what << ", channel " << channel;
                 }
             };
 
@@ -1538,7 +1660,7 @@ namespace Rtx::Testing
         /// read is one point at level nought. Repeated, the point is `(0.25, 0.25)`, the red texel's
         /// centre; clamped along `s`, it stops at the right column's centre and repeats along `t`, the
         /// green texel; clamped along `t` alone, the blue one; clamped along both, the white one. What
-        /// the eye sees glows, black under it, so the pixel holds the texel times `EMISSIVE_INTENSITY`.
+        /// the eye sees glows, black under it, so the pixel holds the texel times `shownWhite`.
         TEST_F(RtxVisibilityTest, aTextureIsReadPastItsEdgeAsItsFileWrapsIt)
         {
             SceneIdentities identities;
@@ -1564,8 +1686,7 @@ namespace Rtx::Testing
 
                 const Frame frame = shoot(scene, std::span(&sheet.mData, 1), camera, size);
                 EXPECT_EQ(frame.mHits, size * size);
-                return osg::Vec3f(frame.at(centre), frame.at(centre + 1), frame.at(centre + 2))
-                    / Shaders::EMISSIVE_INTENSITY;
+                return osg::Vec3f(frame.at(centre), frame.at(centre + 1), frame.at(centre + 2)) / shownWhite();
             };
 
             EXPECT_EQ(glowWrapped(TextureWrap::Repeat), osg::Vec3f(1.0f, 0.0f, 0.0f));
@@ -1720,7 +1841,7 @@ namespace Rtx::Testing
 
             // **A sheet wears its dark map and its sphere-mapped sheet**, as `objects.frag` draws a
             // shield spell's: the grey texel under a red dark map adds red alone, and a red sheet
-            // adds `SUNLIT_WHITE` times its alpha past the lit grey, with no light in it.
+            // adds `shownWhite` times its alpha past the lit grey, with no light in it.
             const auto sheetAdds = [&](const Material& worn) {
                 SceneDesc scene = build(std::nullopt);
                 const MeshIndex sheet = Testing::addMesh(
@@ -1746,7 +1867,7 @@ namespace Rtx::Testing
             EXPECT_EQ(dark.y(), wall.y()) << "the dark map was not read";
 
             const osg::Vec3f withSheet = sheetAdds(sheeted);
-            EXPECT_NEAR(withSheet.x() - plain.x(), 0.5f * Shaders::SUNLIT_WHITE, 1e-5f) << "the sheet was not added";
+            EXPECT_NEAR(withSheet.x() - plain.x(), 0.5f * shownWhite(), 1e-5f) << "the sheet was not added";
             EXPECT_EQ(withSheet.y(), plain.y()) << "and nothing but its red";
 
             // **And its bump and gloss maps, as a surface's sheet wears them** (`sheetMapsAt`): a green gloss map
@@ -1758,14 +1879,14 @@ namespace Rtx::Testing
             Material bumped = sheeted;
             bumped.mBump = TextureIndex(0);
             bumped.mBumpLuma = osg::Vec2f(0.0f, 0.5f);
-            EXPECT_NEAR(sheetAdds(bumped).x() - plain.x(), 0.5f * Shaders::SUNLIT_WHITE * Shaders::DETAIL_GREY, 1e-5f)
+            EXPECT_NEAR(sheetAdds(bumped).x() - plain.x(), 0.5f * shownWhite() * Shaders::DETAIL_GREY, 1e-5f)
                 << "the bump map's luma did not dim the sheet";
 
             // **Each sheet glows by its own texture**, as the rasterizer sums `texel * alpha * (light +
             // glow)` per crossing: a red sheet that glows white, laid on a grey one that does not,
             // adds what each adds alone. Laid on one plane, so both stand where the one light is
             // read. The red texel has no green, so the pair adds the grey sheet's green and no more;
-            // a mean glow over both spread `0.25 * EMISSIVE_INTENSITY` of green onto the grey.
+            // a mean glow over both spread `0.25 * shownWhite` of green onto the grey.
             const auto pairAdds = [&](const std::vector<Material>& worn) {
                 SceneDesc scene = build(std::nullopt);
                 const MeshIndex sheet = Testing::addMesh(
@@ -1782,7 +1903,7 @@ namespace Rtx::Testing
             const osg::Vec3f redAlone = pairAdds({ glowing });
             const osg::Vec3f greyAlone = pairAdds({ greySheet });
             const osg::Vec3f both = pairAdds({ glowing, greySheet });
-            ASSERT_GT(redAlone.x(), 0.5f * Shaders::EMISSIVE_INTENSITY * 0.99f) << "the red sheet did not glow";
+            ASSERT_GT(redAlone.x(), 0.5f * shownWhite() * 0.99f) << "the red sheet did not glow";
             EXPECT_NEAR(redAlone.y(), 0.0f, 1e-5f) << "a red texel glowed green";
             EXPECT_NEAR(both.y(), greyAlone.y(), 1e-4f) << "the red sheet's glow lit the grey one's texels";
             for (std::int32_t channel = 0; channel < 3; ++channel)

@@ -745,8 +745,7 @@ namespace Rtx
             //
             // **Twice, with nothing between.** A picture that fills its texture never clears it, so this is the only
             // path where the copy is the first thing to write it, and the second of the two starts from a texture the
-            // first left where it found it. It asks whether the two are ordered at all, which only the synchronization
-            // layers answer.
+            // first left where it found it, and must leave the picture the first drew.
             camera.mTransparentBackground = 0;
             for (std::int32_t again = 0; again < 2; ++again)
                 mProbe.tracePicture(texture, SceneSlot::world(), camera, GuiTraceOptions{});
@@ -800,7 +799,8 @@ namespace Rtx
 
             mProbe.tracePicture(first, slot, camera, options);
 
-            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f)));
+            ASSERT_TRUE(
+                doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f), Stander::Walk));
             Testing::standerOf(mRenderer).placeScene(mRenderer, slot, doll);
             mProbe.tracePicture(second, slot, camera, options);
 
@@ -1106,21 +1106,23 @@ namespace Rtx
 
             // Out of the camera's box of two hundred altogether, so what the placement did shows as
             // the picture emptying rather than as a sheet a pixel narrower.
-            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f)));
+            ASSERT_TRUE(
+                doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f), Stander::Walk));
             Testing::standerOf(mRenderer).placeScene(mRenderer, slot, doll);
 
             EXPECT_EQ(covered(slot), 0u) << "the placement did not reach the trace";
 
             // **Two placements before one trace**, which is what a drag does. The picture is the
             // second, so a scheme that carried only the first would show the sheet back in the box.
-            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::identity()));
+            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::identity(), Stander::Walk));
             Testing::standerOf(mRenderer).placeScene(mRenderer, slot, doll);
-            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f)));
+            ASSERT_TRUE(
+                doll.placements().move(PlacementIndex(0), osg::Matrixf::translate(1000.0f, 0.0f, 0.0f), Stander::Walk));
             Testing::standerOf(mRenderer).placeScene(mRenderer, slot, doll);
 
             EXPECT_EQ(covered(slot), 0u) << "the trace showed the first of two placements";
 
-            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::identity()));
+            ASSERT_TRUE(doll.placements().move(PlacementIndex(0), osg::Matrixf::identity(), Stander::Walk));
             Testing::standerOf(mRenderer).placeScene(mRenderer, slot, doll);
 
             EXPECT_EQ(covered(slot), 4u) << "a placement brought it back";

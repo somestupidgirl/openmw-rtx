@@ -194,7 +194,7 @@ namespace RtxTool
             for (const auto& [what, change] : std::initializer_list<std::pair<const char*, void (*)(Rtx::Material&)>>{
                      { "flatten", [](Rtx::Material& m) { m.mFlatten = Rtx::GroundFlattening::Every; } },
                      { "animated", [](Rtx::Material& m) { m.mAnimated = true; } },
-                     { "never solid", [](Rtx::Material& m) { m.mDiffuseNeverSolid = true; } },
+                     { "never solid", [](Rtx::Material& m) { m.mDiffuseAlpha = Rtx::DiffuseAlpha::NeverSolid; } },
                      { "relief", [](Rtx::Material& m) { m.mRelief = Rtx::AlphaRange{}; } },
                      { "detail", [](Rtx::Material& m) { m.mDetail = m.mDiffuse; } },
                      { "decal", [](Rtx::Material& m) { m.mDecal = m.mDiffuse; } },
@@ -411,7 +411,7 @@ namespace RtxTool
             if (jumped)
                 scene.placements().jump(slot, there);
             else
-                scene.placements().move(slot, there);
+                scene.placements().move(slot, there, Rtx::Stander::Walk);
             if (rippled)
                 scene.addRipple(Rtx::RippleImpulse{ .mAt = osg::Vec2f(1.0f, 2.0f), .mSize = 3.0f });
             return spellHash(digestScene(digestParts(scene)));
@@ -432,6 +432,7 @@ namespace RtxTool
             None,
             Clockwise,
             LampBody,
+            Key,
             Stander,
             SourceRadius,
             Clearance,
@@ -450,6 +451,7 @@ namespace RtxTool
             instance.mMesh = addBox(scene, false);
             instance.mClockwise = field == Field::Clockwise;
             instance.mLampBody = field == Field::LampBody;
+            instance.mKey = field == Field::Key ? 7u : 0u;
             instance.mStander = field == Field::Stander ? Rtx::Stander::Ring : Rtx::Stander::Walk;
             scene.addInstance(instance);
 
@@ -475,8 +477,9 @@ namespace RtxTool
         }
 
         /// **Every field a frame draws by is the content, and who stood a placement is not**: a mirrored face, a
-        /// lantern's paper, a lamp's flame, its shadow's clearance and the classes it lights, and a streak's length
-        /// each move it and the layout column that holds the field; the stander moves the instances column alone.
+        /// lantern's paper, the key a placement's draws are made by, a lamp's flame, its shadow's clearance and the
+        /// classes it lights, and a streak's length each move it and the layout column that holds the field; the
+        /// stander moves the instances column alone.
         TEST(RtxSceneDigestTest, everyFieldAFrameDrawsByIsTheContent)
         {
             const ScenePartDigests plain = partsWith(Field::None);
@@ -486,6 +489,7 @@ namespace RtxTool
             const std::array cases{
                 std::pair{ Field::Clockwise, std::vector{ ScenePart::Instances } },
                 std::pair{ Field::LampBody, std::vector{ ScenePart::Instances } },
+                std::pair{ Field::Key, std::vector{ ScenePart::Instances } },
                 std::pair{ Field::SourceRadius, std::vector{ ScenePart::Lights } },
                 std::pair{ Field::Clearance, std::vector{ ScenePart::Lights } },
                 std::pair{ Field::Traits, std::vector{ ScenePart::Lights } },
@@ -528,7 +532,8 @@ namespace RtxTool
             scene.clearArrivals();
             EXPECT_EQ(digester.digest(scene), first) << "a part read the geometry the host let go of";
 
-            scene.placements().move(Rtx::PlacementIndex(0), osg::Matrixf::translate(1.0f, 0.0f, 0.0f));
+            scene.placements().move(
+                Rtx::PlacementIndex(0), osg::Matrixf::translate(1.0f, 0.0f, 0.0f), Rtx::Stander::Walk);
             const ScenePartDigests moved = digester.digest(scene);
             EXPECT_EQ(moved[static_cast<std::size_t>(ScenePart::Positions)],
                 first[static_cast<std::size_t>(ScenePart::Positions)]);

@@ -188,6 +188,13 @@ What the game reads from files (`components/resource`), changed for the handheld
   operation rides. Refused: the backend choosing levels as its pools allowed, which allocated before it freed and
   refused a bake or a composite for good at a full pool, and whose waits, moves and rest each held a part of one
   answer (the renderer's review, `.notes/review-rtx-renderer.md` at `a66d42e374`).
+- **A texture slot is room the content never reaches, and not a budget** (`TEXTURE_SLOTS`), by the user's decision:
+  memory is residency's, and a slot is two descriptors, so the array holds seven times the most a Repack-sized land
+  under a PBR pack names at thirty cells (`research/2026-11-24-texture-slots-by-reach.md`), laid out so no binding's
+  offset grows with it, as bindless engines size their heaps. A take still refused waits for the table to make room,
+  a slot freed or a file come to rest. Refused: 8192, which that land overflows; ground composites yielding their
+  slots to files, which sums a distant cell's stack at every hit when the world is largest; a material retried each
+  time a slot is freed, which missed what the cell ring adopts once and a file that rests.
 - **A sprite's light bake is planned as one with its source**, made from it on the device at its level: a cap that
   holds one and not both lowers both. Refused: the bake planned after its source, which starved the bake beside a
   source that could have stood a level coarser for it.
@@ -213,11 +220,22 @@ What the game reads from files (`components/resource`), changed for the handheld
   numbered by the passes' order, which moved every made chain to another kind when a pass before it went.
 - **A made chain is handed over in a buffer of a bounded pool, read a segment at a time** (`Rtx::BufferPool`,
   `ContentPreprocessor::chain` into a pool): the store's entry is opened, its form's byte read, and its levels read
-  by position into a pooled buffer from the first level the request asks, each segment's digest checked; the buffer goes back to the pool as the made image
-  goes, the device having its copy. 256 MiB in use and free, by size class a power of two, so a hand-over allocates
-  nothing once warm, as DirectStorage reads into a bounded staging buffer. A job whose slot left before it started is
-  cancelled. Refused: a buffer allocated a read, freed on the frame's thread; reading into the staging memory, which
-  is write-combined and which a digest would read back.
+  by position into a pooled buffer from the first level the request asks, each segment's digest checked; the buffer
+  goes back to the pool as the made image goes, the device having its copy. 256 MiB charged and free, by size class a
+  power of two, so a hand-over allocates nothing once warm, as DirectStorage reads into a bounded staging buffer. A job
+  whose slot left before it started is cancelled. Refused: a buffer allocated a read, freed on the frame's thread;
+  reading into the staging memory, which is write-combined and which a digest would read back.
+- **A request is admitted with the room its texels take** (`TextureHands::ask`, `pooledBytesOf`,
+  `BufferPool::reserve`): the most any form of its chain takes from the level asked is reserved where the request is
+  asked, in the order asked, so no thread ever waits on the pool. A request with no room is refused, charged nothing,
+  and closes the room to those behind it in the hand-over, so it is asked again first and never passed for ever by
+  smaller ones; a request that takes no room, a file whose own chain stands, still goes. Completions leave in the order asked, each holding its buffer until it does, so room
+  taken where a hand found it let a request asked later fill the pool and the first wait for ever on room only those
+  behind it held, and textures stood grey for the session (#77). This is Unreal's streamer starting a stream-in only
+  within `r.Streaming.MaxTempMemoryAllowed`, and the preparation's own dispatcher, which admits a chain before a thread
+  starts it. Refused: the front request allowed past the pool's most, which keeps a wait that only the consumer's order
+  frees; a pool sized for the ring, gigabytes for 64 requests at 8192 texels; completions taken as they finish, which
+  gives up the order that stands one image on one frame in two processes.
 - **A preload is a guess, skipped past the budget** (`CellPreloader`), and asked again later, a door's destination
   asked before it is found, which loads its references for good. Refused: waiting for room, which stalls the queue.
 - **The navigator's tiles stand under the one budget** (`NavMeshTilesCache`), with no cap of their own: a tile is a read
@@ -278,6 +296,14 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
   backend requires.
 - **`Rtx::SceneDesc` is everything a backend needs of a world**: meshes, materials, textures, placements, deformers and
   the per-frame lists. It appends and deduplicates, and a slot is never renumbered, so a hit reads it as its index.
+- **What the trace draws by is a placement's key, never its slot** (`MeshInstance::mKey`): the walk's identity of it
+  or the ring's reference and part, hashed, which seeds a soft edge's dither and a see-through draw and settles
+  coincident sheets, as Cycles keys an object's random number by a hash of its name and not its index. The ring's
+  placements take their slots in the order the reader's cells are adopted, which its thread's timing decides, and two
+  runs that laid one scene out two ways drew two pictures. Refused: the transform, which moves with an actor and
+  flips a tie on every frame it walks; adopting the reader's cells in the order asked, which holds the ring to its
+  slowest read. **Its upper half rides in the class word** (`INSTANCE_KEY_BITS`), which every candidate's test reads
+  already. Refused: a word of its own, which held one more register in RADV's `media` and took it past its ceiling.
 - **A vertex's normal and colour are packed for the device once**, by the user's decisions: an octahedral normal with a
   "present" bit, the colour in half floats, none clamped. Refused: `SNORM` normals with no "none", `UNORM` colours that
   clamp, sRGB bytes.
@@ -295,6 +321,11 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
   time. A reference a local script enables or disables stands behind a gate the game evaluates
   (`MWScript::VisibilityGates`). The size rule thins what reflects light, never what gives it. Refused, by the user's
   decision: a cache of what no cell holds, which the resource cache and the ring's hysteresis already cover.
+- **A billboard the ring stands turns to the walk's eye on every walk** (`Rtx::facingEye`, one turn for both walks):
+  the reader keeps a part's billboards apart from what is above and below them (`PartTurns`), and the placer moves the
+  few placements under one, so a replacer's glow card faces where it will face once its cell loads. Refused: the
+  rotation the file was authored with, which stood a card facing wherever its file left it until its cell loaded and
+  snapped it round when it did; the template's own node turned, which every clone and thread shares.
 - **One table between the frame and the cell reader, a record a cell** (`Rtx::CellTable`): each of a cell's two reads,
   its own and its groundcover's, is a stage — wanted, in hand, read, adopted — that the frame and the reader move it
   through under one monitor, so "is it on its way" and "is the band whole" are a record's answer. Refused: a request
@@ -341,16 +372,42 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
 
 ### Materials
 
+- **A blend is a pane where a cut misstates much of its texture**, by the user's decision: a blend's texture is a mask,
+  cut at a half, where that cut misstates less than `sPaneCutMisstates` of its painted cover, and a pane drawn at its
+  alpha where it misstates more or the texture never reaches solid (`DiffuseAlpha`), measured once on its finest level
+  with its facts. As the OpenGL renderer draws every blend at its alpha, a pane draws it at no noise. Refused: a
+  texture reaching solid anywhere as a mask, which cut GitHub #80's crystal; the eye meeting every texel of a mask by
+  its alpha, as RTX Remix's primary rays meet a blended texel, whose noise over a crystal the user refused; a list of
+  textures, as Remix tags them. What it costs: no profile but vanilla shows a gap at the threshold, so a few decals and
+  chalk drawings fall to either side by little, and a pane that lies on nothing takes no bounce
+  (`research/2026-11-30-blend-mask-statistics.md`).
+- **A layer that lies on the solid behind it is that solid's paint** (`liesOn`), by the user's decision: within
+  `DECAL_GAP_MOST` of it along its normal and its plane within `DECAL_PLANES_AGREE` of the solid's, its albedos laid
+  over the solid's by its opacity and lit with the solid's light, bounce included, and the solid's rays leaving from
+  past it, as RTX Remix blends a decal's material down onto the surface it sits on and Unreal's and Unity's DBuffer
+  decals are laid into the material before the light; the rasterizer lights a decal with its wall's light. No mesh
+  marks itself a decal, so the rule is the geometry's, from the gaps measured. Refused: every layer lit by a bounce of
+  its own, at a bounce's rays a layer and its noise under the pane filter; a cache of the bounce in the froxels, as
+  Lumen lights translucency from a volume, coarser than the wall's own light under a decal and a feature of its own.
+  What it costs: a decal's own glow and lobe, contact shadows within the paint's step, a stage of its own over the
+  tiles a decal lies in, and sixteen bytes a pixel (`research/2026-11-30-blend-mask-statistics.md`).
 - **The surface is glTF 2.0's metal-roughness** (`shaders/brdf.h`); a vanilla surface is that model with no specular
   reflectance.
 - **A mapped normal's light fades by GGX's shadowing**, as Cycles fades it (Conty Estevez et al. 2019). Refused: Chiang
   et al. 2019, flat patches at a grazing sun; no term (`research/2026-11-07-bump-terminator.md`).
+- **The normals the content smoothed across a hard edge are split, each face taken as it is wound**
+  (`CreaseSplit`), as Assimp's `GenVertexNormals` and Blender take a face: the winding is what the rasterizer culls by.
+  Refused: a face turned to the side its authored normal stood on, which took a thin fin's two faces for one plane and
+  lit Vivec's entrances from behind their walls (GitHub #83).
 - **A shadow ray leaves from the surface the vertex normals describe only toward the facet's terminator**, the lift
   fading to nought where the facet meets the light at a cosine of a half, as Cycles weighs Hanika's offset, at a cutoff
   Morrowind's coarse rocks need. Refused: the lift on every ray, which took the sun past a ledge to the wall under it;
   Cycles' tenth, which cut hard wedges into the rocks (`research/2026-11-19-shadow-lift-leak.md`).
-- **A `_spec` map's blue is an occlusion on indirect diffuse light alone**, as glTF and Filament read it. Refused: in
-  the albedo, which darkens the sun (`research/2026-11-07-specular-map-blue-channel.md`).
+- **A `_spec` map's blue is an occlusion on indirect light alone**, the diffuse half's by Jimenez's multi-bounce and the
+  lobe's by Lagarde's specular occlusion through it, as Filament and Unity's HDRP read a material's occlusion; glTF
+  leaves direct light whole. Refused: in the albedo, which darkens the sun
+  (`research/2026-11-07-specular-map-blue-channel.md`); a dielectric's F0 scaled by its albedo's brightness, which
+  cannot tell a painted shadow from a dark glossy surface (`research/2026-11-28-specular-occlusion.md`).
 - **An `_nh` map's relief is marched, as RTX Remix marches it** (Tatarchuk 2006), at OpenMW's parallax depth, once by
   the trace and read back by every later stage, and is a plain shift where it crosses under a texel, so a far surface
   keeps its cost. Only the tuples with maps march, and no setting turns it off. Refused: a max-mip quadtree; true
@@ -433,6 +490,14 @@ filled on the loading screen (`research/2026-11-08-normal-map-chains.md`).
   700 MiB more over the desk's three profiles, a twentieth of the store. Refused: the coarser levels alone, under
   which every arrival read its file for the finest.
 - **A loose chain is whole in BC7**, by the user's decision.
+- **A BC7 file is read as it is, both BPTC spellings one format in the encoding its slot reads**, as BC1 to BC3's
+  spellings are: a colour a tool wrote as `BC7_UNORM` read as data would stand brighter than painted. Its blocks are
+  decoded whole through the readers that know every format, by bc7decomp (`research/2026-11-30-bc7-decode-cost.md`).
+  Refused: the file's `_SRGB` flag deciding; the finest decoded once into a loose buffer, a second route beside the
+  readers. BC6H stays refused, by the user's decision: no slot gives an HDR float file a meaning.
+- **A BC7 file's chain keeps its finest as the file holds it**, wherever a block file's chain is built, its coarser
+  levels encoded in BC7; a BC7 normal map alone is made whole, laid again as unit normals. Refused: the finest encoded
+  again, a second generation of BC7's loss.
 - **rgbcx and bc7enc are made faster where they stand, and make the same blocks**, by the user's decision
   (`research/2026-11-13-preparation-cpu-by-codec.md`). Refused: a painted block made with its file's own selectors,
   faster for worse blocks and every store made again.
@@ -627,6 +692,14 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   interface's pictures. The denoiser's images exist only where its filter runs, and a channel only where its reader is.
 - **`DisplayChain`**: bloom, exposure, glare, tone, debug lines. The glare fader and Night-Eye's lift come after the
   curve, as the rasterizer adds them, with `[Video] gamma`; the GUI draws after it.
+- **What the eye sees of a glow, a sheet and an additive blend is shown at one value whatever the exposure**
+  (`SHOWN_WHITE`), by the user's decision: Unity HDRP's emission at an exposure weight of nought and Unreal's
+  `EyeAdaptationInverse`, with the exposure the frame is shown at, the frame before's or the one a run fixed ahead of
+  the trace. The rasterizer clamps a glow into its lighting and adds a flame in display values, so they hold at every
+  hour; held at a scene radiance they followed the exposure seven stops, a flame dim at noon and a mushroom's cap blown
+  out at night (GitHub #80). What a glow lights by the bounce stays at the scene's scale: lit by the exposure, it would
+  meter the frame it lights. Refused: an exposure weight between nought and one, a number chosen by eye; BeamNG's
+  night roll-off of emissive exposure, which leaves the noon flame dim.
 - **`Upscaler` is FSR's passes from AMD's headers or DLSS Ray Reconstruction** through the driver's NGX and the player's
   library, chosen by `[RTX] upscaler` (`off`, `fsr` by default, `dlss`); a `dlss` refused fails the start. Refused:
   an `auto` that falls back, which would choose for the player what a setting states.
@@ -674,6 +747,11 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   mean, a disoccluded surface taking the occluder's history (Zeng et al.'s dual motion vector), NRD's history fix,
   then SVGF's and ReLAX's wavelet. The composite puts the bounce back by the diffuse albedo, as the rasterizer's
   `D × lit + A × ambient`.
+- **Where a lamp moved, came or went, the bounce's history is dropped by how much of the lamp's light changed there**,
+  A-SVGF's antilag (Schied et al. 2018) with a gradient the host knows of exactly, from the two frames' lamps matched by
+  place and not by index. Refused: the clamp alone, whose box is as wide as a frame's noise and let through the small
+  change of a lamp carried at a walk; A-SVGF's gradients re-shaded from the samples, which would trace again what the
+  host already knows.
 - **The shadows**: FidelityFX's Shadow Denoiser over the sky's source and the lamps apart, its reach the penumbra's
   (SIGMA). **The glossy light and the layers**: temporal filters holding a slow mean.
 - **A rare bright bounce is held to a ceiling of the frame's white and the rest dropped**, as Lumen's `MaxRayIntensity`
@@ -690,8 +768,9 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
 ### The shaders
 
 The trace is compute stages in one fixed order: `visibility` peels the eye's rays to a pixel's surface, `water` walks
-the sea, `direct`, `media` and `panes` add the direct light, the shafts and the layers, `bounce` and `landing` the
-bounce (or `unbounced` in their place), then the composite. Every ray is a ray query.
+the sea, `paint` resolves the layer a solid wears as its paint, `direct`, `media` and `panes` add the direct light, the
+shafts and the layers, `bounce` and `landing` the bounce (or `unbounced` in their place), then the composite. Every ray
+is a ray query.
 
 - **Every stage is a compute dispatch on every device**: AMD's Windows driver drew a ray generation stage wrong from its
   second frame (`research/2026-10-19-amd-windows-driver-faults.md`). The fog's and the sprites' traces stay launches.
@@ -716,8 +795,27 @@ bounce (or `unbounced` in their place), then the composite. Every ray is a ray q
 - **A ray is asked at its turn, and what a traversal does not read is not held through it**: a gather keeps where its
   rays leave from and makes each ask at its turn, and a stage stores what it hands on ahead of its ray. A stage's
   registers are its waves (`research/2026-11-15-radv-wave-tiers.md`, `research/2026-11-15-fog-scatter-turns.md`).
+- **The eye peels `PEEL_DEPTH` layers, 32, the first `PEEL_LAYERS` lit by rays of their own and the rest out of the
+  froxels they stand in**, by the user's decision, as RTX Remix resolves 32 surfaces along a primary ray and lights
+  what its unordered pass resolves out of its volumetric radiance cache: Glow in the Dahrk's window shafts, three
+  copies of one two-sided fan whose texture's alpha peaks at 19, put a median of 12 layers and at most 18 on a side-on
+  eye ray, and the fifth drawn as a solid drew a white sheet (GitHub #80). Refused:
+  the layers past four gathered in one walk (hybrid transparency, Maule et al. 2013) by `gatherAlong`, whose colour
+  is a cloud's and not `resolve`'s, a pane's glow blended in linear light thirteen times that sheet's; a walk
+  resolving each candidate, a resolve held inside a ray query's loop; a deeper budget lit by rays, a ray set a layer.
+- **A pane by its material is lit by rays of its own only as one of the first `PANE_RAY_LAYERS`, two**, by the user's
+  decision: a pane's near face and its far one, where a faded actor keeps `PEEL_LAYERS` for a dressed person. A
+  crystal's cluster, four to ten layers on a third of its pixels, gave back a fifth of what it cost the frame on the
+  desk and the handheld, and moved by 0.09 of 255 on average (`research/2026-11-30-panes-and-paint-bench.md`).
+  Refused: one, whose shards behind the near crystal the froxels lit brighter by up to 105 of 255; a shallower peel,
+  which draws the crystals behind as solids and the window shafts' sheet again.
+- **One traversal of the eye's peel keeps the `LAYERS_KEPT` nearest layers it meets, four**, Gribble et al.'s
+  multi-hit traversal (JCGT 2014) in a ray query's candidate loop: a ray a layer walked the tree from its root for each
+  and met every layer behind the one it answered again. Four gave a crystal's cluster back 7.1 ms of the handheld's
+  frame (`research/2026-11-30-panes-and-paint-bench.md`). Refused: two, a quarter of eight's gain; eight, which cost a
+  room of one layer a pixel 0.9 ms of the handheld's trace.
 - **The eye's peel weighs a layer by its opacity alone and resolves what it ends on once, past its loop**
-  (`layerOpacityOf`); the layers' stage asks a hit's opacity the same way. Refused: the hit stored ahead of its resolve
+  (`layerWeightOf`); the layers' stage asks a hit's opacity the same way. Refused: the hit stored ahead of its resolve
   and read back.
 - **A layer under the water takes its column's shafts from `media`**, the medium integrated once along the ray and read
   at each depth, as Frostbite's volumetrics light transparents (Hillaire 2015). Refused: a march a layer, which spilled;
@@ -868,6 +966,10 @@ machine that cannot run the backend throws `Rtx::Unsupported`, naming what is mi
   driver's to chain.
 - **Every wait between the game and its monitor ends when the other side is gone**, as Crashpad's `SignalCrashDump`
   does, with a last-resort bound for a side that runs and never answers. Refused: a timeout a slow side passes.
+- **The monitor holds the game by what no other process is handed** (`Platform::ProcessHold`): a pidfd, a handle on
+  Windows, and on a Linux below 5.3, the release's AlmaLinux 8 floor, the id and the start time, as procps and polkit
+  tell a process from the next to take its id. Refused: a hold of nothing answering that the game ended, which ended
+  the hang watch a minute into every session there; no catcher below 5.3, which leaves that floor's players no report.
 - **A file is read whole and written whole** (`Platform::readWhole`, `writeWhole`), as Rust's `std::fs` and Go's
   `os.ReadFile`: a temporary renamed over the target, as LLVM's `writeToOutput` and Chromium's `ImportantFileWriter`,
   synced for what a person keeps; a cache's entries keep their own digest.

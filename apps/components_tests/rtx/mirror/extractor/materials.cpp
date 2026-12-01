@@ -102,7 +102,7 @@ namespace Rtx::Testing
             ASSERT_EQ(mScene.materials().getRows().size(), 1u);
 
             // 0.5 * (1 - 2) + 0.25 = -0.25, and 0.5 * (1 - 4) - 0.5 = -2.
-            EXPECT_EQ(mScene.materials().getRows()[MaterialIndex(0)].mTextureTransform,
+            EXPECT_EQ(mScene.materials().getRows()[MaterialIndex(0)].getTextureTransform(),
                 osg::Vec4f(2.0f, 4.0f, -0.25f, -2.0f));
         }
 
@@ -119,8 +119,8 @@ namespace Rtx::Testing
             walk(*root);
 
             ASSERT_EQ(mScene.materials().getRows().size(), 1u);
-            EXPECT_EQ(
-                mScene.materials().getRows()[MaterialIndex(0)].mTextureTransform, osg::Vec4f(1.0f, 1.0f, 0.0f, 0.0f));
+            EXPECT_EQ(mScene.materials().getRows()[MaterialIndex(0)].getTextureTransform(),
+                osg::Vec4f(1.0f, 1.0f, 0.0f, 0.0f));
         }
 
         /// The same controller as an update callback, which is how `NifOsg` hangs everything not marked
@@ -301,8 +301,10 @@ namespace Rtx::Testing
         /// an alpha test.
         ///
         /// **The texture's alpha decides between a cut and a pane.** A mask stays a cut however soft its fringe; a
-        /// texture that never reaches solid is no mask (the Imperial lantern's glass peaks at 119). A test cuts at
-        /// its reference whatever the texture holds; a file nothing here reads is a cut.
+        /// texture that never reaches solid is no mask (the Imperial lantern's glass peaks at 119). A test of the
+        /// content's own only takes texels away, as `objects.frag` discards and then blends the rest: a pane under
+        /// one stays a pane, cut at the test where it drops more than the pane's own cut. A file nothing here reads
+        /// is a cut.
         TEST_F(RtxSceneExtractorTest, aBlendIsACutWhereItsTextureIsAMaskAndAPaneWhereItNeverCloses)
         {
             Rtx::SceneIdentities identities;
@@ -313,26 +315,27 @@ namespace Rtx::Testing
                 return image;
             };
 
-            const auto extractOne = [&identities](bool blend, osg::Image* image, float test = 0.0f) {
-                osg::ref_ptr<osg::Geometry> quad = makeQuad();
-                osg::StateSet& state = *quad->getOrCreateStateSet();
-                if (image != nullptr)
-                    paint(state, *image);
-                else
-                    paint(state, "textures/tx_leaves.dds");
-                if (blend)
-                    state.setAttributeAndModes(new osg::BlendFunc, osg::StateAttribute::ON);
-                if (test > 0.0f)
-                    state.setAttributeAndModes(new osg::AlphaFunc(osg::AlphaFunc::GREATER, test));
+            const auto extractOne
+                = [&identities](bool blend, osg::Image* image, std::optional<float> test = std::nullopt) {
+                      osg::ref_ptr<osg::Geometry> quad = makeQuad();
+                      osg::StateSet& state = *quad->getOrCreateStateSet();
+                      if (image != nullptr)
+                          paint(state, *image);
+                      else
+                          paint(state, "textures/tx_leaves.dds");
+                      if (blend)
+                          state.setAttributeAndModes(new osg::BlendFunc, osg::StateAttribute::ON);
+                      if (test.has_value())
+                          state.setAttributeAndModes(new osg::AlphaFunc(osg::AlphaFunc::GREATER, *test));
 
-                Rtx::SceneDesc scene(identities);
-                WalkContext context{};
-                SceneExtractor extractor(scene, context, sSubjectExtractorRoom, HoldTier::Shown);
-                extractor.extract(*quad, osg::Matrixf::identity(), 0);
+                      Rtx::SceneDesc scene(identities);
+                      WalkContext context{};
+                      SceneExtractor extractor(scene, context, sSubjectExtractorRoom, HoldTier::Shown);
+                      extractor.extract(*quad, osg::Matrixf::identity(), 0);
 
-                EXPECT_EQ(scene.materials().getRows().size(), 1u);
-                return scene.materials().getRows().items().front();
-            };
+                      EXPECT_EQ(scene.materials().getRows().size(), 1u);
+                      return scene.materials().getRows().items().front();
+                  };
 
             const Rtx::Material unread = extractOne(true, nullptr);
             EXPECT_EQ(unread.mAlphaMode, AlphaMode::Blend);
@@ -343,14 +346,27 @@ namespace Rtx::Testing
             EXPECT_EQ(plain.mAlphaMode, AlphaMode::Opaque);
             EXPECT_FALSE(plain.isCutout());
 
-            osg::ref_ptr<osg::Image> leaves = imageOf({ 0, 255, 119, 0 });
+            // A cut at a half misstates `min(a, 255 − a)` of a texel's `a`: of the leaf's fringe of 240, 15 of the
+            // 495 painted, 0.030; of the crystal, solid at one texel and 119, 140 and 100 at the rest, `119 + 115 +
+            // 100 = 334` of 614, 0.544, past `sPaneCutMisstates`.
+            osg::ref_ptr<osg::Image> leaves = imageOf({ 0, 255, 240, 0 });
             const Rtx::Material leaf = extractOne(true, leaves);
+            EXPECT_EQ(leaf.mDiffuseAlpha, DiffuseAlpha::Mask);
             EXPECT_FALSE(leaf.isTranslucent()) << "a mask with a soft fringe is cut";
             EXPECT_TRUE(leaf.getTraversed().mCutout);
-            EXPECT_EQ(leaf.getAlphaTest().mReference, Material::sBlendCutoff);
+            EXPECT_EQ(leaf.getAlphaTest().mReference, Shaders::ALPHA_BLEND_CUTOFF);
+
+            osg::ref_ptr<osg::Image> crystal = imageOf({ 255, 119, 140, 100 });
+            const Rtx::Material translucent = extractOne(true, crystal);
+            EXPECT_EQ(translucent.mDiffuseAlpha, DiffuseAlpha::Translucent);
+            EXPECT_TRUE(translucent.isTranslucent()) << "solid somewhere, but a cut misstates most of it";
+            EXPECT_FALSE(translucent.isMedium()) << "all there, so a pane and no cloud";
+            EXPECT_FALSE(translucent.isSoftEdged());
+            EXPECT_EQ(translucent.getAlphaTest().mReference, Shaders::ALPHA_PANE_CUTOFF);
 
             osg::ref_ptr<osg::Image> glass = imageOf({ 119, 102, 119, 0 });
             const Rtx::Material pane = extractOne(true, glass);
+            EXPECT_EQ(pane.mDiffuseAlpha, DiffuseAlpha::NeverSolid);
             EXPECT_TRUE(pane.isTranslucent()) << "a texture that never closes is a pane";
             EXPECT_FALSE(pane.isMedium()) << "all there, so a pane and no cloud";
             EXPECT_EQ(pane.getAlphaTest().mReference, Shaders::ALPHA_PANE_CUTOFF);
@@ -358,8 +374,15 @@ namespace Rtx::Testing
             EXPECT_FALSE(pane.getTraversed().placedAt(1.0f).mCutout);
 
             const Rtx::Material tested = extractOne(true, glass, 0.5f);
-            EXPECT_FALSE(tested.isTranslucent()) << "a test cuts whatever the texture holds";
-            EXPECT_EQ(tested.getAlphaTest().mReference, 0.5f);
+            EXPECT_TRUE(tested.isTranslucent()) << "a test takes texels away, and the rest are a pane";
+            EXPECT_EQ(tested.getAlphaTest().mReference, 0.5f) << "cut at the test, which drops more";
+
+            // A Dunmer Lanterns Replacer glow card: a blend under `GREATER` nought, which cut at its test was a
+            // solid sheet of every texel over nought.
+            const Rtx::Material card = extractOne(true, glass, 0.0f);
+            EXPECT_TRUE(card.isTranslucent());
+            EXPECT_EQ(card.getAlphaTest().mReference, Shaders::ALPHA_PANE_CUTOFF)
+                << "the test drops less than the pane's own cut";
 
             // The ring's reader hands over the same facts with its reading.
             PreparedModel model;
@@ -1774,16 +1797,17 @@ namespace Rtx::Testing
             EXPECT_FALSE(mScene.textures().isLive(TextureIndex(0))) << "the walk's own hold outlived the surface";
         }
 
-        /// **A texture a full table refused is not asked again until the table frees a slot.** An animated
+        /// **A texture a full table refused is not asked again until the table makes room.** An animated
         /// material asks for its images every frame, and each refusal built the image's path off the heap.
         ///
-        /// Three walks against the full table, one beside a clamped surface, then one after a slot is freed: the
-        /// second and third catch a refusal asked again, the fifth a remembered refusal outliving the room it lacked.
+        /// Three walks against the full table, one beside a clamped surface, then one after a file comes to rest:
+        /// the second and third catch a refusal asked again, the fifth a remembered refusal outliving the room it
+        /// lacked.
         ///
         /// **The refusal is the wrap's and not the file's.** Slot 5 holds the banner clamped, as a colour (a
         /// diffuse with no specular map), so a clamped surface wearing the image the animated one was refused
         /// under a repeat still finds it.
-        TEST_F(RtxSceneExtractorTest, aRefusedTextureIsAskedAgainOnlyOnceASlotIsFreed)
+        TEST_F(RtxSceneExtractorTest, aRefusedTextureIsAskedAgainOnlyOnceTheTableMakesRoom)
         {
             TextureTable& textures = mScene.textures();
             Testing::SceneHolds holds(mScene);
@@ -1857,7 +1881,11 @@ namespace Rtx::Testing
             EXPECT_EQ(mScene.materials().getRows()[MaterialIndex(1)].mDiffuse, TextureIndex(clampedSlot))
                 << "refused for another wrap's want";
 
+            // **A file the device stands rests, and frees no slot**: the room it leaves is what wakes the refused
+            // take (`TextureTable::getRoomMade`), and the take frees it.
+            textures.setStanding(TextureIndex(9), true);
             holds.dropTexture(TextureIndex(9));
+            EXPECT_EQ(textures.getResting().getCount(), 1u);
 
             update.setTraversalNumber(5);
             both->accept(update);
@@ -1865,9 +1893,10 @@ namespace Rtx::Testing
             walk(*both, 0, 5);
 
             EXPECT_EQ(textures.getRefused(), 1u);
+            EXPECT_EQ(textures.getResting().getCount(), 0u);
             ASSERT_EQ(mScene.materials().getRows().size(), 2u);
             EXPECT_EQ(mScene.materials().getRows()[MaterialIndex(0)].mDiffuse, TextureIndex(9))
-                << "the freed slot is the refused texture's";
+                << "the rested slot is the refused texture's";
         }
 
         /// **A material over an image that stands names it without a string.** The image is taken by its path,

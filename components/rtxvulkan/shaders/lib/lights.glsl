@@ -122,26 +122,6 @@ uvec2 lampRunOf(uvec2 reaching, bool lampLit)
     return frame.mNoLamps != 0u || !lampLit ? uvec2(0u) : lampsWithin(reaching);
 }
 
-/// The size a lamp's singularity is softened by: its own extent, and one unit where it carries less.
-///
-/// **The lamp's own extent, because that is what a lamp is.** An inverse square is a point's field and runs
-/// away within a flame's own radius, drawing a hard bright bead in the fog beside a lamp; a sphere's
-/// irradiance flattens inside its own surface instead.
-float lampSoftening(float source)
-{
-    return max(source, 1.0);
-}
-
-/// How much of a light `distance` away arrives, per unit intensity.
-float falloff(float distance, float reach, float source)
-{
-    const float ratio = distance / reach;
-    const float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-    const float held = lampSoftening(source);
-
-    return window * window / (distance * distance + held * held);
-}
-
 /// The integral of `falloff` along a ray, over the stretch of it between `from` and `to`.
 ///
 /// **The same window and the same inverse square, integrated instead of sampled**: a froxel's whole share of
@@ -229,8 +209,7 @@ Lamp lampAt(GpuLight lamp, vec3 position)
 /// off its row when the ray is aimed, so a reservoir whose origin moved aims from where it now is.
 struct Reservoir
 {
-    /// Where the ray this buys leaves from — a shading point lifted toward the lamp held (`liftedToward`), or a
-    /// froxel of the air.
+    /// Where the ray this buys leaves from: a path end's shading point lifted toward the lamp held (`lampLeaving`).
     vec3 mFrom;
 
     /// What the lamp held would deliver there with nothing in the way: `LightCandidate::mRadiance`.
@@ -669,7 +648,8 @@ vec3 darkeningAt(vec3 from, Facing facing, float scale, bool lampLit)
 /// **Of the row and not the reservoir**, which an asker that makes the ray at its turn does not hold through the
 /// traversals before it (`heldLampRay`).
 ///
-/// @param from where the ray leaves from, the reservoir's point as the asker moved it (`Reservoir::mFrom`).
+/// @param from where the ray leaves from: a shading point lifted toward the lamp (`lampLeaving`), or a froxel of
+///        the air.
 /// @param step the step off the triangle that point stands on (`stepOf`), or nought for a point in the air.
 RayAsk lampRowAsk(uint row, vec3 from, vec3 step, vec2 draw, bool nearest)
 {

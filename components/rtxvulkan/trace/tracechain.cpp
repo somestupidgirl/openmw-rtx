@@ -193,7 +193,9 @@ namespace Rtx
             mDenoise->reset();
 
         mFogVolume->turn();
-        const VisibilityInputs inputs{ .mSubject = what.mSubject, .mChannels = *mChannels, .mFogVolume = *mFogVolume };
+        const VisibilityInputs inputs{
+            .mSubject = what.mSubject, .mChannels = *mChannels, .mFogVolume = *mFogVolume, .mExposure = what.mExposure
+        };
 
         // Made by the first trace that averages, and that trace is the one that fills it: the first
         // write needs no contents and nothing to wait on, and every trace after reads what the last
@@ -274,7 +276,9 @@ namespace Rtx
             .mMapped = inputs.mSubject.mMapped,
             .mLamps = inputs.mSubject.mLamps,
             .mReconstruction = what.mReconstruction,
-            .mExposure = what.mExposure };
+            .mExposure = what.mExposure,
+            .mSinceLast = what.mSinceLast,
+            .mLampChanges = what.mLampChanges };
         std::optional<Denoised> resolved;
         if (composesInCascade)
             mPasses.mDenoise.recordComposing(commands, *mDenoise, *mChannels, request, mComposed, what.mTimer);

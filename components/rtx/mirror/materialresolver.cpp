@@ -56,14 +56,17 @@ namespace Rtx
             return count;
         }
 
-        /// The one fact of its diffuse texels a blended material keeps: the mean an additive sheet glows by, or whether
-        /// a blend over what is behind ever reaches solid.
+        /// The one fact of its diffuse texels a blended material keeps: the mean an additive sheet glows by, or what a
+        /// blend over what is behind's alpha is.
         void takeBlendFact(const ImageFacts& facts, Material& into)
         {
             if (into.isAdditive())
                 into.mDiffuseMean = meanUnder(facts.mMean, into.mBlend);
+            else if (!facts.mReachesSolid)
+                into.mDiffuseAlpha = DiffuseAlpha::NeverSolid;
             else
-                into.mDiffuseNeverSolid = !facts.mReachesSolid;
+                into.mDiffuseAlpha
+                    = facts.mCutMisstates >= sPaneCutMisstates ? DiffuseAlpha::Translucent : DiffuseAlpha::Mask;
         }
     }
 
@@ -400,10 +403,10 @@ namespace Rtx
                        .mSlot;
         }
         TextureHold& slot = *taken;
-        const std::uint64_t freed = mScene.textures().getFreedCount();
+        const std::uint64_t room = mScene.textures().getRoomMade();
         const auto bit = static_cast<std::uint32_t>(
             1u << (static_cast<std::size_t>(encoding) * sTextureWrapCount + static_cast<std::size_t>(use.mWrap)));
-        if (slot.empty() && !held.mRefused.stands(bit, freed))
+        if (slot.empty() && !held.mRefused.stands(bit, room))
         {
             // Held, because this entry is the reference. `mTextureOf` says why a slot the map names
             // has to be one nothing else can hand out.
@@ -419,7 +422,7 @@ namespace Rtx
             else
                 slot = mScene.takeTexture(HoldTier::Kept, mThread.pathOf(*image), *image, use.mWrap, encoding);
             if (slot.empty())
-                held.mRefused.refuse(bit, freed);
+                held.mRefused.refuse(bit, room);
         }
 
         if (worn != nullptr)
@@ -601,12 +604,16 @@ namespace Rtx
 
         // Scaled about the middle of the texture, then offset, which is what `NifOsg` builds its
         // texture matrix from — so `(uv - 0.5) * scale + 0.5 + offset`, resolved here into the
-        // `uv * xy + zw` the sampler takes. Doing the arithmetic once on the host keeps two
+        // `uv * xy + zw` the sampler takes, a unit at a time. Doing the arithmetic once on the host keeps two
         // multiplies and an add out of every texture fetch in the frame.
-        const osg::Vec2f scale = described->mTextureScale;
-        const osg::Vec2f offset = described->mTextureOffset;
-        material.mTextureTransform = osg::Vec4f(
-            scale.x(), scale.y(), 0.5f * (1.0f - scale.x()) + offset.x(), 0.5f * (1.0f - scale.y()) + offset.y());
+        material.mDiffuseUnit = described->getUnit(SurfaceMap::Diffuse);
+        for (std::size_t unit = 0; unit < material.mUnitTransforms.size(); ++unit)
+        {
+            const UnitTransform& stated = described->mUnitTransforms[unit];
+            material.mUnitTransforms[unit] = osg::Vec4f(stated.mScale.x(), stated.mScale.y(),
+                0.5f * (1.0f - stated.mScale.x()) + stated.mOffset.x(),
+                0.5f * (1.0f - stated.mScale.y()) + stated.mOffset.y());
+        }
 
         // Last, and only for the surfaces the answer separates: the walk over a texture's texels is worth nothing to a
         // material that is opaque, tested, or has no diffuse map to read. Whether a blend is a pane or a cut, and a

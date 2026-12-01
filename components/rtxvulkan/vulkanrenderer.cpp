@@ -461,6 +461,7 @@ namespace Rtx
 
         held.readStats(mStats);
         mMedia.keepRipples(scene);
+        mLampChanges.see(scene.lights());
     }
 
     DeviceEpoch VulkanRenderer::handOver(
@@ -627,6 +628,7 @@ namespace Rtx
 
         held.readStats(mStats);
         mMedia.keepRipples(scene);
+        mLampChanges.see(scene.lights());
     }
 
     std::optional<std::uint64_t> VulkanRenderer::getSystemHeld() const
@@ -933,6 +935,10 @@ namespace Rtx
             mMedia.synthesiseSea(commands, sampled.mWaterTime, &timer);
         }
 
+        // A fixed exposure is the frame's ahead of the trace, which shows its glows at it.
+        const ExposureRule exposure = options.mExposure.value_or(mProfile.mExposure);
+        mDisplay.recordFixedExposure(commands, exposure, &timer);
+
         Image* const deep = mTarget.beginPicture(mDevice, options.mAccumulate > 0);
         Image& target = mTarget.getPicture();
 
@@ -945,6 +951,8 @@ namespace Rtx
                 .mReconstruction = reconstruction,
                 .mExposure = mDisplay.getFrameExposure(),
                 .mAccumulate = options.mAccumulate,
+                .mSinceLast = options.mSinceLast,
+                .mLampChanges = mLampChanges.spend(sampled.mOrigin),
                 .mPastLost = past.mReprojectionLost,
                 .mTimer = &timer,
             });
@@ -1020,7 +1028,7 @@ namespace Rtx
                 .mTarget = target,
                 .mLeftAs = PresentTarget::sResting,
                 .mFrame = FrameLook{
-                    .mExposure = options.mExposure.value_or(mProfile.mExposure),
+                    .mExposure = exposure,
                     .mExposureBias = described.mExposureBias,
                     .mSeconds = options.mWorldSinceLast,
                     .mGlare = described.mGlare,

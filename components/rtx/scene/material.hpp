@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cassert>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 #include <osg/Vec2f>
 #include <osg/Vec3f>
@@ -90,6 +94,10 @@ namespace Rtx
 
         TextureIndex mDiffuse = sNoRow;
 
+        /// The texture unit the diffuse is bound at, whose transform it is read through (`getTextureTransform`), on
+        /// the mesh's first set of coordinates, where `NifOsg` binds the base texture.
+        std::uint8_t mDiffuseUnit = 0;
+
         /// A map of what glows, read at the texture unit the content bound it at, as the dark map
         /// below is: the draugrs' eyes read the geometry's second set.
         TextureIndex mEmissive = sNoRow;
@@ -104,7 +112,7 @@ namespace Rtx
 
         /// A map the albedo is multiplied by, read at the texture unit the content bound it at,
         /// because half the vanilla dark maps read the geometry's second set of coordinates and
-        /// which set a unit reads is the mesh's to say — `GpuMesh::mUnitStreams`.
+        /// which set a unit reads is the mesh's to say — `GpuMesh::mUnitSets`.
         TextureIndex mDark = sNoRow;
         std::uint8_t mDarkUnit = 0;
 
@@ -200,11 +208,52 @@ namespace Rtx
         /// Whether this surface is groundcover's — `SurfaceDescription::mGroundcover`.
         bool mGroundcover = false;
 
-        /// Mesh texture coordinates to this material's, as `uv * xy + zw` — the same form the
-        /// terrain layers use. Morrowind moves lava, waterfalls, banners and smoke by rewriting a
-        /// texture matrix every frame — 432 surfaces in Vivec alone — so this is on the material,
-        /// which `setMaterial` rewrites, and not on the instance.
-        osg::Vec4f mTextureTransform{ 1.0f, 1.0f, 0.0f, 0.0f };
+        /// Each texture unit's mesh coordinates to this material's, as `uv * xy + zw` — the same form the terrain
+        /// layers use — the identity where nothing moves them. Morrowind moves lava, waterfalls, banners and smoke by
+        /// rewriting a texture matrix every frame — 432 surfaces in Vivec alone — so this is on the material, which
+        /// `setMaterial` rewrites, and not on the instance. **A unit's own**, as `NifOsg::UVController` writes the
+        /// matrix of the units reading the set it animates and no other (`texMat<unit>`), and a map reads its own
+        /// unit's: a replacer's window scrolls a mask over its first set and leaves the pane on its third still.
+        std::array<osg::Vec4f, Shaders::MATERIAL_UNITS> mUnitTransforms = [] {
+            std::array<osg::Vec4f, Shaders::MATERIAL_UNITS> identity;
+            identity.fill(osg::Vec4f(1.0f, 1.0f, 0.0f, 0.0f));
+            return identity;
+        }();
+
+        /// What the diffuse, and the companions read at its place, are read through.
+        const osg::Vec4f& getTextureTransform() const { return mUnitTransforms[mDiffuseUnit]; }
+
+        /// The units, a bit each, a map past the diffuse stands at whose transform is not the diffuse's, which the
+        /// device reads off the material's own row of them (`Shaders::GpuMaterialMaps::mTransforms`): none where every
+        /// map is read through the diffuse's.
+        std::uint16_t getUnitsApart() const
+        {
+            const osg::Vec4f& diffuse = getTextureTransform();
+            std::uint16_t apart = 0;
+            for (const auto& [map, unit] : getUnitMaps())
+            {
+                if (map != sNoRow && mUnitTransforms[unit] != diffuse)
+                    apart = static_cast<std::uint16_t>(apart | (1u << unit));
+            }
+            return apart;
+        }
+
+        /// Whether a map past the diffuse is read through a transform at all, which the device reads off the
+        /// material's own row of them: where none is, such a map reads its own set untransformed, and the diffuse's
+        /// point where it is the first set read through the diffuse's (`getUnitsApart`).
+        bool readsUnitTransforms() const
+        {
+            return std::ranges::any_of(getUnitMaps(), [&](const std::pair<TextureIndex, std::uint8_t>& map) {
+                return map.first != sNoRow && mUnitTransforms[map.second] != osg::Vec4f(1.0f, 1.0f, 0.0f, 0.0f);
+            });
+        }
+
+        /// The maps past the diffuse that stand at a unit of their own, each beside its unit.
+        std::array<std::pair<TextureIndex, std::uint8_t>, 6> getUnitMaps() const
+        {
+            return { { { mEmissive, mEmissiveUnit }, { mDark, mDarkUnit }, { mDetail, mDetailUnit },
+                { mDecal, mDecalUnit }, { mBump, mBumpUnit }, { mGloss, mGlossUnit } } };
+        }
 
         /// Where this material's terrain layers sit in the scene's layer table. Empty for everything
         /// that is not terrain, which is all but a handful of materials in a cell, so the layered
@@ -230,11 +279,10 @@ namespace Rtx
         /// what it read last frame.
         bool mAnimated = false;
 
-        /// Whether the diffuse map's alpha never reaches solid anywhere on it — `ImageFacts` —
-        /// which is what makes a blend a pane rather than a mask (`isTranslucent`), and a pane a
-        /// cloud (`isMedium`). False for a material with no diffuse map at all, which is an
-        /// untextured pane.
-        bool mDiffuseNeverSolid = false;
+        /// What the diffuse map's alpha is — `ImageFacts` — which is what makes a blend a pane rather than a
+        /// mask (`isTranslucent`), and a pane a cloud (`isMedium`). A mask for a material with no diffuse map at
+        /// all, which its material alpha alone makes a pane.
+        DiffuseAlpha mDiffuseAlpha = DiffuseAlpha::Mask;
 
         /// What one texel of the diffuse map adds on average under this material's blend, in
         /// linear light: weighted by its own alpha where the blend reads one and whole where it
@@ -247,14 +295,13 @@ namespace Rtx
         /// frame and usually says exactly what it said last time.
         bool operator==(const Material& other) const = default;
 
-        /// What a blended material is cut at when it named no threshold of its own and is no pane:
-        /// a mask, solid wherever its paint is, so the cut and the blend differ only along its
-        /// fringe, and half splits that fringe evenly between the leaf and the hole.
-        static constexpr float sBlendCutoff = 0.5f;
-
         /// The test a texel is a hole by, or one that passes every alpha where the surface has
-        /// none. A blended material that never asked for a test is cut at least `sBlendCutoff`,
-        /// because that is where the game keeps its foliage, or `Shaders::ALPHA_PANE_CUTOFF` where it is a pane.
+        /// none. A blend is cut at `Shaders::ALPHA_PANE_CUTOFF` where it is a pane and at
+        /// `Shaders::ALPHA_BLEND_CUTOFF` where it is a mask, because that is where the game keeps its
+        /// foliage — or at the content's own test where that cuts more (`foldsTest`), and at the
+        /// content's own test alone where it cuts otherwise. **On the sides the content's test passes**
+        /// where the two fold: a soft edge's floor is that test's reference (`getSoftEdgeFloor`), and a
+        /// texel standing on it under `GREATER` is one the content drops.
         AlphaTest getAlphaTest() const
         {
             switch (mAlphaMode)
@@ -264,11 +311,37 @@ namespace Rtx
                 case AlphaMode::Cutout:
                     return mAlphaTest;
                 case AlphaMode::Blend:
-                    return mAlphaTest.cuts()
+                {
+                    const AlphaTest blends{ .mReference
+                        = isTranslucent() ? Shaders::ALPHA_PANE_CUTOFF : Shaders::ALPHA_BLEND_CUTOFF };
+                    if (!mAlphaTest.cuts())
+                        return blends;
+                    if (!foldsTest())
+                        return mAlphaTest;
+                    return mAlphaTest.mReference >= blends.mReference
                         ? mAlphaTest
-                        : AlphaTest{ .mReference = isTranslucent() ? Shaders::ALPHA_PANE_CUTOFF : sBlendCutoff };
+                        : AlphaTest{ .mReference = blends.mReference, .mPasses = mAlphaTest.mPasses };
+                }
             }
             return AlphaTest{ .mPasses = Shaders::ALPHA_PASSES_ALL };
+        }
+
+        /// The least alpha the eye meets of a soft edge (`isSoftEdged`), whose cut is
+        /// `Shaders::ALPHA_BLEND_CUTOFF`: where its blend draws nothing, or what the content's own test
+        /// drops, whichever is more.
+        float getSoftEdgeFloor() const
+        {
+            assert(isSoftEdged());
+            return mAlphaTest.cuts() ? std::max(mAlphaTest.mReference, Shaders::ALPHA_PANE_CUTOFF)
+                                     : Shaders::ALPHA_PANE_CUTOFF;
+        }
+
+        /// Whether the content's own test drops only what stands under its reference (`GREATER`,
+        /// `GEQUAL`), the kind of cut a blend makes of its own, so the two are one test: the higher.
+        bool foldsTest() const
+        {
+            return (mAlphaTest.mPasses & Shaders::ALPHA_PASSES_BELOW) == 0u
+                && (mAlphaTest.mPasses & Shaders::ALPHA_PASSES_ABOVE) != 0u;
         }
 
         /// Every texture slot this material names in its own right, each once, whichever of them
@@ -316,12 +389,16 @@ namespace Rtx
         /// opaque or cutout surface is all there, and what its alpha holds is not a coverage.
         bool isBlended() const { return mAlphaMode == AlphaMode::Blend; }
 
-        /// Whether it wears a detail, a decal, a bump or a gloss map, a mod's maps beside the diffuse
-        /// (`Shaders::MATERIAL_MOD_MAPS`).
+        /// Whether it wears a detail, a decal, a bump or a gloss map, a mod's maps beside the diffuse.
         bool wearsModMaps() const
         {
             return mDetail != sNoRow || mDecal != sNoRow || mBump != sNoRow || mGloss != sNoRow;
         }
+
+        /// Whether a hit on it reads its maps' row (`Shaders::MATERIAL_MOD_MAPS`): for a mod's maps, or for the row of
+        /// transforms its maps are read through (`readsUnitTransforms`). Not for a dark or a glow map's unit read apart
+        /// from the diffuse's point alone, which the material's own row says (`Shaders::MATERIAL_DARK_APART`).
+        bool readsMapsRow() const { return wearsModMaps() || readsUnitTransforms(); }
 
         /// Whether what is behind this surface is meant to show through it, by the rasterizer's own
         /// rule: a blend draws every texel at its alpha (`objects.frag`) and discards only where the
@@ -334,8 +411,16 @@ namespace Rtx
         /// mode. A mask is solid wherever its paint is, so a cut at a half differs from the blend
         /// along its fringe alone, and a cut is what traversal resolves cheaply. A texture that
         /// never reaches solid is no mask: the lantern's glass peaks at 119, and a cut drops all of
-        /// it. So a material alpha below one, or such a texture with no test, is a pane. A test cuts
-        /// at its reference. An additive surface is neither: it covers nothing.
+        /// it; nor is one a cut misstates much of (`DiffuseAlpha::Translucent`), GitHub #80's crystal,
+        /// solid at 1.3% of its texels. So a material alpha below one, or such a texture, is a pane
+        /// (`docs/architecture.md`, "A blend is a pane where a cut misstates much of its texture"). An
+        /// additive surface is neither: it covers nothing.
+        ///
+        /// **A test of the content's own only takes texels away**: `objects.frag` discards what fails
+        /// it and blends the rest at its alpha, so a pane or a mask stays one under it, and the test
+        /// raises the cut where it stands over the blend's (`getAlphaTest`). A mod's glow card blends
+        /// a texture that never closes under a test of alpha over nought, and cut there it was a
+        /// solid sheet glowing whole.
         ///
         /// **A mask's soft fringe stays a cut for every ray but the eye's** (`isSoftEdged`): traced
         /// as panes, the soft edges of every DXT3 leaf, banner and rope turned the trace's sun and
@@ -343,20 +428,22 @@ namespace Rtx
         bool isTranslucent() const
         {
             return mAlphaMode == AlphaMode::Blend && mBlend == BlendKind::Over
-                && (mOpacity < 1.0f || (!mAlphaTest.cuts() && mDiffuseNeverSolid));
+                && (mOpacity < 1.0f || mDiffuseAlpha != DiffuseAlpha::Mask);
         }
 
-        /// Whether this is a blended mask: a blend over what is behind it, with no test of its own and
-        /// a material alpha of one, whose texture reaches solid — every leaf card, banner, rope and
-        /// sail the game ships, and a cobweb or a crystal that is solid anywhere at all. Cut at
-        /// `sBlendCutoff` for every ray but the eye's: **the eye meets a texel the cut drops with a
-        /// chance of its alpha** (`Shaders::MATERIAL_SOFT_EDGE`), so the frames average to the blend
-        /// the rasterizer draws; what it meets is the solid it is. A light ray keeps the cut, which is
-        /// noiseless and cheap.
+        /// Whether this is a blended mask: a blend over what is behind it with a material alpha of one,
+        /// whose texture is a mask (`DiffuseAlpha::Mask`) — every leaf card, banner, rope and sail the game
+        /// ships. Cut at `Shaders::ALPHA_BLEND_CUTOFF` for
+        /// every ray but the eye's: **the eye meets a texel the cut drops with a chance of its alpha**
+        /// (`Shaders::MATERIAL_SOFT_EDGE`), down to `getSoftEdgeFloor`, so the frames average to the
+        /// blend the rasterizer draws; what it meets is the solid it is. A light ray keeps the cut,
+        /// which is noiseless and cheap. Under a test of the content's own that drops more than the
+        /// cut, or that keeps what is under it, there is no fringe to draw, and the test is the cut.
         bool isSoftEdged() const
         {
-            return mAlphaMode == AlphaMode::Blend && mBlend == BlendKind::Over && !mAlphaTest.cuts() && mOpacity >= 1.0f
-                && !mDiffuseNeverSolid && mDiffuse != sNoRow;
+            return mAlphaMode == AlphaMode::Blend && mBlend == BlendKind::Over && mOpacity >= 1.0f
+                && mDiffuseAlpha == DiffuseAlpha::Mask && mDiffuse != sNoRow
+                && (!mAlphaTest.cuts() || (foldsTest() && mAlphaTest.mReference < Shaders::ALPHA_BLEND_CUTOFF));
         }
 
         /// Whether the eye passes through this rather than meeting it: a medium, not a surface.
@@ -364,7 +451,10 @@ namespace Rtx
         /// say and a lantern's glass does not either, and a texture whose paint never closes, which
         /// a pane's lead came does. Where both hold the layers are composited as depth along the
         /// ray — `mediumAlong`.
-        bool isMedium() const { return isTranslucent() && mOpacity < 1.0f && mDiffuseNeverSolid; }
+        bool isMedium() const
+        {
+            return isTranslucent() && mOpacity < 1.0f && mDiffuseAlpha == DiffuseAlpha::NeverSolid;
+        }
 
         /// What a placement keeps of the material it wears — what its row tells traversal, and what
         /// the scene's counts read — stated once because the record builder writes it into the row

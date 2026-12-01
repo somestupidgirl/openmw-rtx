@@ -350,27 +350,55 @@ namespace Rtx::Shaders
     /// constant, because one derivation: a flame and an enchanted item's caustic sheet are the same
     /// convention met on two kinds of geometry.
     ///
-    /// **This is not `EMISSIVE_INTENSITY` below**, which is a material's own glow, measured against
-    /// rendered frames rather than derived, and about three times this. Content carried at that scale
-    /// puts every texel past white at night, and a flame or a sheet reads as a cut-out that switches on.
+    /// **What the bounce carries of a sheet**; what the eye sees of one, and of a flame, is `SHOWN_WHITE`'s. This is
+    /// not `EMISSIVE_INTENSITY` below, a material's own glow, measured against rendered frames rather than derived.
     const float SUNLIT_WHITE = DAYLIGHT * INV_PI;
 
-    /// What an emissive of one is worth on screen.
+    /// What an emissive of one is worth to the light a bounce carries off it; the eye sees it at `SHOWN_WHITE`'s.
     ///
     /// **The original's scale is not this renderer's.** There a fully lit surface reached one and an
     /// emissive of one matched it; here the direct sun is `DAYLIGHT`, so the same number has to be
     /// carried across or a glow that read as bright becomes a rounding error.
     ///
-    /// **What sets it is what a night frame shows.** A night's exposure is metered off a dark scene,
-    /// so a surface held high enough washes to white and loses the pattern on it. About three times
-    /// `SUNLIT_WHITE`, chosen against rendered frames rather than derived, because a material's own
-    /// glow and painted content added past the lighting are two conventions and not one.
+    /// **Chosen against the frames of a night**, when the eye saw a glow at this scale too and a surface held
+    /// higher washed to white: about three times `SUNLIT_WHITE`, rather than derived. What it sets now is how
+    /// strongly a glow lights what is around it.
     ///
     /// **A glow has no lamp of its own, and lights only by the bounce that lands on it**
     /// (`landingLightOf`): a lamp for every glowing shape is hundreds of lights in the grid per
     /// cell, and what they buy is the warm ring under a mushroom's cap. **A lamp's own model does not
     /// light even so**: its `LIGH` lamp already lights for it (`INSTANCE_LAMP_BODY`).
     const float EMISSIVE_INTENSITY = 8.0f;
+
+    /// What an emissive of one is worth on a layer a bounce lands on, a pane's glow: one, the original's own number,
+    /// and not `EMISSIVE_INTENSITY`. The eye sees it at `SHOWN_WHITE`'s.
+    ///
+    /// **A layer's glow is painted light the content composites by its alpha** — the halo a lantern's card
+    /// stands around its flame, the orbs on the Ghostfence — which the rasterizer drew at one. Seen at
+    /// `EMISSIVE_INTENSITY` in a room the exposure lifts, the Ghostfence lost its orbs, and a Dunmer Lanterns
+    /// Replacer glow card stood out as a card where the mod's own pictures show a faint halo.
+    const float LAYER_GLOW_INTENSITY = 1.0f;
+
+    /// What the original's one is shown as before the curve: what a white card under the full day shows at the day's
+    /// settled exposure, `DAYLIGHT_GAIN` times `SUNLIT_WHITE` at `EXPOSURE_DAY`.
+    ///
+    /// **A glow and an added texel are shown at the one value at every hour**, as the rasterizer draws them:
+    /// `objects.frag` sums the emissive into the lighting and clamps the sum to one, and adds a sheet and an
+    /// additive blend in the display's own values. Held at a scene radiance, a glow followed the exposure seven
+    /// stops from noon to a dark room, a flame dim by day and a Bitter Coast mushroom's cap blown out at night
+    /// (GitHub #80). Unity HDRP's emission at an exposure weight of nought, and Unreal's `EyeAdaptationInverse`.
+    ///
+    /// **What the eye sees of it and not what it lights**: the bounce carries a glow at `EMISSIVE_INTENSITY` and
+    /// `LAYER_GLOW_INTENSITY` and a sheet at `SUNLIT_WHITE`, whatever the exposure. A glow lit by the exposure it is
+    /// shown at would meter the frame it lights.
+    const float SHOWN_WHITE = SUNLIT_WHITE * DAYLIGHT_GAIN * EXPOSURE_DAY;
+
+    /// The radiance the original's one is worth to the eye in a frame shown at `exposure`: `SHOWN_WHITE` once the
+    /// exposure scales it.
+    RTX_SHADER float shownWhiteAt(float exposure)
+    {
+        return SHOWN_WHITE / exposure;
+    }
 
     /// What light on the far side of a leaf is worth to the side being looked at, against the same
     /// light on the near side.
@@ -1047,27 +1075,41 @@ namespace Rtx::Shaders
     /// curvature has taken over from its slant.
     const float MEDIUM_GRAZE_LIMIT = 4.0f;
 
-    /// The longest history a pixel may keep, in frames.
-    ///
-    /// **This is the one dial on the trade the accumulator exists to make**, and it is a trade
-    /// rather than a setting with a right answer: a longer history is a quieter picture and a later
-    /// one. The estimator's error falls as `1/sqrt(n)`, so the return on each further frame is
-    /// shrinking while the lag it costs is not, and lag on a bounce shows up as light sliding off a
-    /// wall a moment after the lamp that lit it moved.
-    ///
-    /// **Thirty-two, half a second at sixty frames, and only the bounce pays the lag.** The lamps'
-    /// direct light and the sky's are the shadow denoiser's, so a lamp that moves or goes out moves
-    /// its own light at once. The history is the cascade's own output, so each frame it keeps is
-    /// blurred again, and a longer one is quieter standing and further from the truth. At the
-    /// guild's planter at night, 16, 32 and 64 frames give a frame noise of 1.28, 0.96 and 0.72 and
-    /// a bias of 2.14, 2.30 and 2.42 levels of 255; thirty-two is under the bias the rooms had at
-    /// sixteen while the lamps rode the wavelet, at two thirds of their noise.
-    ///
-    /// **A reach that narrows as the history grows did not get out of that trade**: ReBLUR's
-    /// `1 / (1 + N)` (Zhdan, GTC 2020) of 28 pixels, and the same over `sqrt(N)`, lie on the curve
-    /// the history length draws, the noise of the first in sparse bright points the narrowed cascade
-    /// no longer spread.
+    /// The longest history the glossy and the pane filters keep, in frames: their running means'
+    /// (`runningmean.glsl`), which the bounce's accumulator, kept in seconds (`ACCUMULATE_SECONDS`), is
+    /// not. Thirty-two, half a second at sixty frames; the longest history any filter keeps, which a
+    /// picture warms up over four times (`RtxTool::sHistoryFrames`).
     const float ACCUMULATE_FRAMES = 32.0f;
+
+    /// The longest history the accumulator keeps of the bounce, **in seconds and not in frames**, as NVIDIA's
+    /// denoisers keep theirs (NRD's `GetMaxAccumulatedFrameNum`, "always accumulate in seconds"): a history of
+    /// frames is twice as long in time at thirty frames a second as at sixty, and so is the light it drags.
+    /// `Rtx::HistoryLength` turns it into frames over a frame time smoothed as NRD smooths it.
+    ///
+    /// **A quarter of a second, Lumen's ten frames at forty**, where it was thirty-two frames. Under the
+    /// antilag the history seldom reaches its length, so a shorter one costs almost nothing: over the bounce
+    /// suite (`benches.cfg`), still, strafed and walked, 15 frames against 32 moved no place's noise by more
+    /// than 0.01 and its p99 by more than 0.09, and the glow-lit chamber's still bias fell from 1.92 to 1.60.
+    /// Nor did it shorten a moving lamp's trail, which the antilag's box decides: what is left of a frame's
+    /// lag is a change of the light the box takes for noise. It bounds how long the bounce trails where the
+    /// frames are slow.
+    const float ACCUMULATE_SECONDS = 0.25f;
+
+    /// How much of the bounce's history a lamp change drops, over the share of the lamp's light it changed
+    /// (`lampChangeShare`): A-SVGF's antilag weight over its gradient, which Q2RTX scales the same way
+    /// (`flt_antilag_hf`). A history `N` frames long spans `N` frames' steps of a lamp carried at a constant
+    /// pace, so a gain of `g` holds it to about `1 / g` of the lamp's light changed across it.
+    ///
+    /// **Two, which held the history to half of it.** A lamp carried down a corridor at four units a frame
+    /// (`RtxLampTrailTest`) left 1.117 columns of its bounce behind it without the change; at gains of a half,
+    /// one, two, four and sixteen, 0.743, 0.353, 0.149, 0.083 and 0.233, at an error against the still
+    /// picture of 0.0225, 0.0166, 0.0222, 0.0298 and 0.0338 of its brightest, against 0.0476. Past two the
+    /// noise of the dropped history took more than the trail gave back.
+    const float ACCUMULATE_LAMP_CHANGE_GAIN = 2.0f;
+
+    /// The frame rate a frame with no clock is taken at — a picture's, a test's — which turns
+    /// `ACCUMULATE_SECONDS` into frames where nothing measured the frame time.
+    const float ACCUMULATE_REFERENCE_RATE = 60.0f;
 
     /// The longest history the accumulator's fast mean keeps, which the slow one is clamped to: the
     /// mean that follows a change of the light on a surface that did not move, as an actor's darkness

@@ -128,8 +128,11 @@ namespace Rtx
             const MaterialIndex sea = scene.addMaterial(Material{ .mKind = MaterialKind::Water });
             const MaterialIndex ground = scene.addMaterial(Material{ .mKind = MaterialKind::Terrain });
 
-            const PlacementIndex leaf = scene.addInstance(MeshInstance{
-                .mTransform = osg::Matrixf::translate(1.0f, 0.0f, 0.0f), .mMesh = mesh, .mMaterial = cutout });
+            const PlacementIndex leaf
+                = scene.addInstance(MeshInstance{ .mTransform = osg::Matrixf::translate(1.0f, 0.0f, 0.0f),
+                    .mMesh = mesh,
+                    .mMaterial = cutout,
+                    .mKey = 7u });
             const PlacementIndex pane = scene.addInstance(MeshInstance{
                 .mTransform = osg::Matrixf::translate(2.0f, 0.0f, 0.0f), .mMesh = mesh, .mMaterial = glass });
             const PlacementIndex water = scene.addInstance(MeshInstance{ .mMesh = mesh, .mMaterial = sea });
@@ -139,7 +142,7 @@ namespace Rtx
             // And the two a walk along the eye's ray looks for, scaled and turned so a sphere about
             // the box is not the box's own: a cloud's shell and a magic effect's sheet.
             Material shell{ .mOpacity = 0.5f, .mAlphaMode = AlphaMode::Blend };
-            shell.mDiffuseNeverSolid = true;
+            shell.mDiffuseAlpha = DiffuseAlpha::NeverSolid;
             Material sheet{ .mAlphaMode = AlphaMode::Blend };
             sheet.mBlend = BlendKind::Add;
             const PlacementIndex cloud
@@ -172,6 +175,10 @@ namespace Rtx
             EXPECT_EQ(kept[pane].mMask, kept[pane].mClass);
             EXPECT_EQ(kept[water].mClass, Shaders::MASK_WATER);
 
+            // **The placement's key rides to the row**, which the trace draws by in place of the slot.
+            EXPECT_EQ(kept[leaf].mKey, 7u);
+            EXPECT_EQ(kept[pane].mKey, 0u);
+
             // **The kind, which the backend writes as the shader-table record offset.** The shading reads it back off
             // the hit, so a placement carrying the wrong one is shaded the wrong way (ground as a plain surface, water
             // as ground) with nothing in the build or the layers saying so. The three are asserted apart rather than
@@ -190,8 +197,8 @@ namespace Rtx
             // is where it was: water is shaded off its world position, so a step along itself is no
             // motion at all.
             scene.placements().advance();
-            scene.placements().move(leaf, osg::Matrixf::translate(1.0f, 0.0f, 5.0f));
-            scene.placements().move(water, osg::Matrixf::translate(8192.0f, 0.0f, 0.0f));
+            scene.placements().move(leaf, osg::Matrixf::translate(1.0f, 0.0f, 5.0f), Stander::Walk);
+            scene.placements().move(water, osg::Matrixf::translate(8192.0f, 0.0f, 0.0f), Stander::Walk);
             updateInstanceRecords(scene, kept, changed);
             expectSame(kept, scene, "moved");
             EXPECT_FALSE(kept[leaf].mMotion == still) << "a mover carried no motion";
@@ -208,8 +215,8 @@ namespace Rtx
 
             // **A placement shrunk to nothing has no motion to report**: a scale of nought has no
             // inverse, and the one OpenSceneGraph gives it is NaN.
-            scene.placements().move(
-                chunk, osg::Matrixf::scale(0.0f, 0.0f, 0.0f) * osg::Matrixf::translate(3.0f, 0.0f, 0.0f));
+            scene.placements().move(chunk,
+                osg::Matrixf::scale(0.0f, 0.0f, 0.0f) * osg::Matrixf::translate(3.0f, 0.0f, 0.0f), Stander::Walk);
             updateInstanceRecords(scene, kept, changed);
             expectSame(kept, scene, "shrunk to nothing");
             EXPECT_TRUE(kept[chunk].mMotion == still) << "a vanished placement carried a motion";
@@ -219,8 +226,8 @@ namespace Rtx
             // and stays in the present set once; the sheet moves, and its sphere with it.
             scene.placements().fade(leaf, 0.5f);
             scene.placements().fade(cloud, 0.25f);
-            scene.placements().move(glow, osg::Matrixf::translate(-40.0f, 7.0f, 2.0f));
-            scene.placements().move(water, osg::Matrixf::translate(8192.0f, 0.0f, 50.0f));
+            scene.placements().move(glow, osg::Matrixf::translate(-40.0f, 7.0f, 2.0f), Stander::Walk);
+            scene.placements().move(water, osg::Matrixf::translate(8192.0f, 0.0f, 50.0f), Stander::Walk);
             updateInstanceRecords(scene, kept, changed);
             expectSame(kept, scene, "faded");
 
@@ -290,7 +297,7 @@ namespace Rtx
             std::vector<PlacementIndex> changed;
             makeInstanceRecords(scene, kept);
             scene.placements().advance();
-            scene.placements().move(far, turn * osg::Matrixf::translate(150000.25f, -120000.0f, 30.0f));
+            scene.placements().move(far, turn * osg::Matrixf::translate(150000.25f, -120000.0f, 30.0f), Stander::Walk);
             updateInstanceRecords(scene, kept, changed);
 
             const Transform3x4 expected = toTransform3x4(osg::Matrixf::translate(-0.25f, 0.0f, 0.0f));

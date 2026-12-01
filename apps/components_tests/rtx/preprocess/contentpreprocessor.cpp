@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,11 +15,12 @@
 
 #include <osg/GL>
 #include <osg/Image>
-#include <osg/Texture> // IWYU pragma: keep: the S3TC formats, which Windows's gl.h lacks
+#include <osg/Texture> // IWYU pragma: keep: the S3TC and BPTC formats, which Windows's gl.h lacks
 #include <osg/Vec3f>
 #include <osg/observer_ptr>
 #include <osg/ref_ptr>
 
+#include <apps/components_tests/rtx/support/bc7block.hpp>
 #include <apps/components_tests/rtx/support/image.hpp>
 #include <apps/components_tests/rtx/support/pooledchain.hpp>
 #include <components/contentstore/key.hpp>
@@ -119,6 +121,110 @@ namespace Rtx
             image->setMipmapLevels(offsets);
             image->setFileName("textures/tx_block.dds");
             return image;
+        }
+
+        /// `width` by `height` of BC7 in its sRGB spelling with `levels` levels, every block the shared one
+        /// (`Testing::sharedBc7Block`), as a file lays its levels back to back.
+        osg::ref_ptr<osg::Image> makeBc7(std::uint32_t width, std::uint32_t height, std::uint32_t levels)
+        {
+            const TexelLayout layout = layoutOf(TextureFormat::Bc7Srgb);
+            osg::Image::MipmapDataType offsets;
+            std::size_t bytes = 0;
+            for (std::uint32_t level = 0; level < levels; ++level)
+            {
+                if (level > 0)
+                    offsets.push_back(static_cast<std::uint32_t>(bytes));
+                bytes += layout.levelBytes(std::max(width >> level, 1u), std::max(height >> level, 1u));
+            }
+            const std::array<std::byte, 16> block = Testing::sharedBc7Block();
+            auto* data = new std::uint8_t[bytes];
+            for (std::size_t at = 0; at < bytes; ++at)
+                data[at] = std::to_integer<std::uint8_t>(block[at % block.size()]);
+            osg::ref_ptr<osg::Image> image = new osg::Image;
+            image->setImage(static_cast<std::int32_t>(width), static_cast<std::int32_t>(height), 1,
+                GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM, GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM, GL_UNSIGNED_BYTE, data,
+                osg::Image::USE_NEW_DELETE);
+            image->setMipmapLevels(offsets);
+            image->setFileName("textures/tx_bc7.dds");
+            return image;
+        }
+
+        /// **One rule names the form of every chain** (`ChainPass::formOf`), which a run and `shapeOfFile` both read.
+        /// Swept over a palette block, BC7, a loose and a widened format, as a colour, data and a normal map, with and
+        /// without a chain, small or not and cut or not: every format but BC7 takes the form the rule took before
+        /// BC7 was read — in BC7 for a normal map, a loose file and a chainless file small or cut, in its own format
+        /// for any other built chain without a cut, and nothing for a colour that carried its chain or a cut one —
+        /// and BC7 keeps its finest wherever its chain is built, a normal map's aside, which is laid again as unit
+        /// normals.
+        TEST(RtxChainPassTest, oneRuleNamesTheFormOfEveryChain)
+        {
+            for (const TextureFormat format : { TextureFormat::Bc1RgbaSrgb, TextureFormat::Bc3Unorm,
+                     TextureFormat::Bc7Srgb, TextureFormat::Bc7Unorm, TextureFormat::Rgba8Srgb, TextureFormat::Rgb565 })
+                for (const TextureEncoding encoding :
+                    { TextureEncoding::Colour, TextureEncoding::Data, TextureEncoding::Normal })
+                    for (const bool chainless : { false, true })
+                        for (const bool small : { false, true })
+                            for (const bool cut : { false, true })
+                            {
+                                const bool built = encoding != TextureEncoding::Colour || chainless;
+                                const bool loose = !layoutOf(format).isBlocked();
+                                const bool wholeInBc7 = encoding == TextureEncoding::Normal || loose
+                                    || (!isBc7(format) && chainless && (small || cut));
+                                ChainForm expected = ChainForm::Stands;
+                                if (wholeInBc7)
+                                    expected = ChainForm::Bc7;
+                                else if (isBc7(format))
+                                    expected = built ? ChainForm::Own : ChainForm::Stands;
+                                else if (built && !cut)
+                                    expected = ChainForm::Own;
+                                EXPECT_EQ(ChainPass::formOf(format, encoding, chainless, small, cut), expected)
+                                    << nameOf(format) << ", encoding " << static_cast<std::int32_t>(encoding)
+                                    << (chainless ? ", chainless" : "") << (small ? ", small" : "")
+                                    << (cut ? ", cut" : "");
+                            }
+
+            // The arms BC7 adds, stated outright: a chainless colour small enough for BC7 keeps its finest, a colour
+            // that carries its chain keeps it, and a normal map is made whole.
+            EXPECT_EQ(
+                ChainPass::formOf(TextureFormat::Bc7Srgb, TextureEncoding::Colour, true, true, false), ChainForm::Own);
+            EXPECT_EQ(ChainPass::formOf(TextureFormat::Bc7Srgb, TextureEncoding::Colour, false, true, false),
+                ChainForm::Stands);
+            EXPECT_EQ(ChainPass::formOf(TextureFormat::Bc7Unorm, TextureEncoding::Normal, false, false, false),
+                ChainForm::Bc7);
+        }
+
+        /// **A chainless BC7 colour keeps its finest as the file holds it**, its coarser levels made in BC7 under it:
+        /// an 8-square file of four shared blocks is made in four levels, 8, 4, 2 and 1 texels a side, four blocks
+        /// and a block each under them, `(4 + 1 + 1 + 1) × 16 = 112` bytes, the first 64 the file's own. **And a
+        /// classic pair's base colour of it is made in BC7, its own format, from its finest**, which conversion paints
+        /// anew: the same four levels, its first not the file's.
+        TEST(RtxChainPassTest, aChainlessBc7ColourKeepsItsFinestAsTheFileHoldsIt)
+        {
+            const osg::ref_ptr<osg::Image> file = makeBc7(8, 8, 1);
+            const ChainPass::Input input{ .mImage = *file, .mEncoding = TextureEncoding::Colour };
+            ContentPreprocessor content(nullptr);
+            const std::optional<MadeChain> made = Testing::chainOf(content, input);
+            ASSERT_TRUE(made.has_value());
+            EXPECT_EQ(made->mForm, ChainForm::Own);
+            ASSERT_EQ(made->mBytes.size(), 112u);
+            EXPECT_TRUE(ChainPass::fits(input, *made));
+            EXPECT_TRUE(std::equal(made->mBytes.begin(), made->mBytes.begin() + 64,
+                reinterpret_cast<const std::byte*>(file->data()))) // the file's bytes as bytes
+                << "the finest as the file holds it";
+
+            const osg::ref_ptr<osg::Image> specular = makeLoose(8, 8);
+            const ConversionPass::Input converted{
+                .mImage = *file, .mPartner = *specular, .mEncoding = TextureEncoding::ConvertedColour
+            };
+            const std::optional<MadeChain> base = Testing::chainOf(content, converted);
+            ASSERT_TRUE(base.has_value());
+            EXPECT_EQ(base->mForm, ChainForm::Own);
+            ASSERT_EQ(base->mBytes.size(), 112u);
+            EXPECT_TRUE(ConversionPass::fits(converted, *base));
+            EXPECT_EQ(ConversionPass::madeLayout(converted, ChainForm::Own)->mFormat, TextureFormat::Bc7Srgb);
+            EXPECT_FALSE(std::equal(base->mBytes.begin(), base->mBytes.begin() + 64,
+                reinterpret_cast<const std::byte*>(file->data()))) // the file's bytes as bytes
+                << "a base colour converted, and not the diffuse as it stands";
         }
 
         /// What a preprocessor and the chain it made hold, as a dispatcher reads a thread's.
@@ -587,9 +693,9 @@ namespace Rtx
         }
 
         /// **A stored payload its codec cannot read is a miss, and the output run again is filed in its
-        /// place**: a file's facts filed as three bytes, against the 32 their codec reads, run, and the
+        /// place**: a file's facts filed as three bytes, against the 36 their codec reads, run, and the
         /// run's output replaces the held payload, so the next ask finds it, and the file, so the next
-        /// session reads the 32.
+        /// session reads the 36.
         TEST(RtxContentPreprocessorTest, aPayloadItsCodecCannotReadIsRunAgainAndReplaced)
         {
             ContentStore::Store store(TestingOpenMW::currentTestDirPath() / "store", sContentStorePolicy);
@@ -622,7 +728,7 @@ namespace Rtx
             ContentStore::Store next(TestingOpenMW::currentTestDirPath() / "store", sContentStorePolicy);
             ASSERT_TRUE(
                 next.read(digest.getKey(), storeKindOf(ContentPassId::FileFacts), FileFactsPass::sVersion, filed));
-            EXPECT_EQ(filed.size(), 32u) << "the broken file stood";
+            EXPECT_EQ(filed.size(), 36u) << "the broken file stood";
         }
 
         /// **A stored shape that reads whole and does not fit its input is run again and replaced**: the digest says
@@ -746,12 +852,12 @@ namespace Rtx
             {
                 ContentPreprocessor content(&store);
                 PooledChain made;
-                ASSERT_TRUE(content.chain(input, 0, pool, {}, made));
+                ASSERT_TRUE(content.chain(input, 0, *pool.reserve(5488), made));
                 EXPECT_EQ(made.mForm, ChainForm::Bc7);
                 ASSERT_EQ(made.mBytes.bytes().size(), 5488u);
                 madeBytes.assign(made.mBytes.bytes().begin(), made.mBytes.bytes().end());
                 buffer = made.mBytes.bytes().data();
-                EXPECT_EQ(pool.getHeld().mInUse, std::size_t{ 64 } << 10);
+                EXPECT_EQ(pool.getHeld().mCharged, std::size_t{ 64 } << 10);
                 EXPECT_EQ(content.takeStats().at(ContentPassId::Chain).mHits, 0u);
             }
             store.flush();
@@ -761,7 +867,7 @@ namespace Rtx
             next.flush();
             ContentPreprocessor content(&next);
             PooledChain found;
-            ASSERT_TRUE(content.chain(input, 0, pool, {}, found));
+            ASSERT_TRUE(content.chain(input, 0, *pool.reserve(5488), found));
             EXPECT_EQ(found.mForm, ChainForm::Bc7);
             EXPECT_EQ(found.mFirst, 0u);
             EXPECT_EQ(Misc::ByteBuffer(found.mBytes.bytes().begin(), found.mBytes.bytes().end()), madeBytes);
@@ -778,14 +884,14 @@ namespace Rtx
             EXPECT_EQ(sFromThird.offsetOf(2), 5120u);
             EXPECT_EQ(sFromThird.bytes(), 5488u - 5120u);
             PooledChain coarse;
-            ASSERT_TRUE(content.chain(input, 2, pool, {}, coarse));
+            ASSERT_TRUE(content.chain(input, 2, *pool.reserve(368), coarse));
             EXPECT_EQ(coarse.mFirst, 2u);
             EXPECT_EQ(Misc::ByteBuffer(coarse.mBytes.bytes().begin(), coarse.mBytes.bytes().end()),
                 Misc::ByteBuffer(madeBytes.begin() + 5120, madeBytes.end()))
                 << "the levels read from the file are the levels made";
             coarse = PooledChain();
             ContentPreprocessor alone(nullptr);
-            ASSERT_TRUE(alone.chain(input, 2, pool, {}, coarse));
+            ASSERT_TRUE(alone.chain(input, 2, *pool.reserve(368), coarse));
             EXPECT_EQ(coarse.mFirst, 2u);
             EXPECT_EQ(Misc::ByteBuffer(coarse.mBytes.bytes().begin(), coarse.mBytes.bytes().end()),
                 Misc::ByteBuffer(madeBytes.begin() + 5120, madeBytes.end()))
@@ -795,6 +901,56 @@ namespace Rtx
             EXPECT_EQ(held->getLevels()[2].mOffset, 0u) << "the first level held begins the bytes";
             EXPECT_EQ(held->getLevels()[3].mOffset, 256u);
             EXPECT_EQ(held->getLevels()[2].mWidth, 16u);
+        }
+
+        /// **A level that fails its digest gives its buffer back and keeps its room for the run made instead**: the
+        /// 8 by 8 chain's file with its first byte flipped opens and reads its form's byte, its credit is spent on the
+        /// 112 bytes of its levels, and the first level's digest is wrong, which the store refuses once. Refunded, the
+        /// credit is spent again on the chain made, the run's own 112 bytes, and the pool charges the credit's 64 KiB
+        /// while it stands and nothing after. Spent and not refunded, the run had no room to spend.
+        TEST(RtxContentPreprocessorTest, aLevelThatFailsItsDigestKeepsItsRoomForTheRun)
+        {
+            const osg::ref_ptr<osg::Image> single = makeBc1(8, 8, 1);
+            const ChainPass::Input input{ .mImage = *single, .mEncoding = TextureEncoding::Colour };
+            const std::filesystem::path folder = TestingOpenMW::currentTestDirPath() / "store";
+            TexelScratch scratch;
+            ContentStore::Digest digest(sContentPasses.name(ContentPassId::Chain), ChainPass::sVersion);
+            digest.add(hashFile(*single, scratch));
+            digest.add(TextureEncoding::Colour);
+            BufferPool pool(std::size_t{ 1 } << 20);
+
+            Misc::ByteBuffer madeBytes;
+            std::filesystem::path path;
+            {
+                ContentStore::Store store(folder, sContentStorePolicy);
+                ContentPreprocessor content(&store);
+                PooledChain made;
+                ASSERT_TRUE(content.chain(input, 0, *pool.reserve(112), made));
+                madeBytes.assign(made.mBytes.bytes().begin(), made.mBytes.bytes().end());
+                store.flush();
+                path = store.pathOf(digest.getKey(), storeKindOf(ContentPassId::Chain));
+            }
+            {
+                std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+                ASSERT_TRUE(file.is_open());
+                char first = 0;
+                file.read(&first, 1);
+                file.seekp(0);
+                first = static_cast<char>(~first);
+                file.write(&first, 1);
+            }
+
+            ContentStore::Store next(folder, sContentStorePolicy);
+            next.flush();
+            ContentPreprocessor content(&next);
+            PooledChain again;
+            ASSERT_TRUE(content.chain(input, 0, *pool.reserve(112), again));
+            EXPECT_EQ(Misc::ByteBuffer(again.mBytes.bytes().begin(), again.mBytes.bytes().end()), madeBytes);
+            EXPECT_EQ(pool.getHeld().mCharged, std::size_t{ 64 } << 10);
+            EXPECT_EQ(next.getStats().mRefused, 1u) << "the level's digest";
+            EXPECT_EQ(content.takeStats().at(ContentPassId::Chain).mHits, 0u);
+            again = PooledChain();
+            EXPECT_EQ(pool.getHeld().mCharged, 0u);
         }
 
         /// **An entry that fills no form's layout of its file is discarded before a buffer is taken for it**: an entry
@@ -830,10 +986,10 @@ namespace Rtx
             BufferPool pool(std::size_t{ 1 } << 20);
             ContentPreprocessor content(&store);
             PooledChain made;
-            ASSERT_TRUE(content.chain(input, 0, pool, {}, made));
+            ASSERT_TRUE(content.chain(input, 0, *pool.reserve(112), made));
             EXPECT_EQ(made.mForm, ChainForm::Bc7);
             EXPECT_EQ(made.mBytes.bytes().size(), 112u);
-            EXPECT_EQ(pool.getHeld().mInUse, std::size_t{ 64 } << 10);
+            EXPECT_EQ(pool.getHeld().mCharged, std::size_t{ 64 } << 10);
             EXPECT_EQ(pool.getHeld().mFree, 0u) << "a buffer was taken for the entry before its layout was checked";
         }
 

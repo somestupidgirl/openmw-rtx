@@ -256,7 +256,7 @@ namespace Rtx
                 osg::Vec2f(0.0f, 1.0f) };
             const MeshIndex laid = Testing::addMesh(
                 scene, MeshArrays{ .mPositions = raised, .mTexCoords = coords, .mIndices = Testing::sQuadIndices });
-            EXPECT_EQ(scene.meshes().getRows()[laid].mUvDensity, (UvDensity{ .mFirst = 2.0f, .mSecond = 0.0f }));
+            EXPECT_EQ(scene.meshes().getRows()[laid].mUvDensity, (UvDensity{ .mFirst = 2.0f, .mExtra = 0.0f }));
         }
 
         /// A mesh without normals or texture coordinates must still leave the attribute buffers as
@@ -399,11 +399,13 @@ namespace Rtx
             EXPECT_EQ(textures.add(names.back()), sNoRow);
             EXPECT_EQ(textures.addGround(MaterialIndex(1), TextureKind::GroundAlbedo), sNoRow);
             EXPECT_EQ(textures.getRefused(), 2u);
+            EXPECT_EQ(textures.getRoomMade(), 0u);
             EXPECT_EQ(textures.add(names[7]), TextureIndex(7)) << "a texture that stands takes no slot";
 
             scene.drop(scene.holdTexture(TextureIndex(7), HoldTier::Shown));
             EXPECT_EQ(textures.add(names.back()), TextureIndex(7)) << "the slot given back is the next arrival's";
             EXPECT_EQ(textures.getRefused(), 2u);
+            EXPECT_EQ(textures.getRoomMade(), 1u) << "the slot freed, and not the take of it";
 
             // The neutral texel a refused ground layer names is no slot of the table's.
             scene.drop(scene.holdTexture(TextureIndex(Shaders::TEXTURE_NEUTRAL), HoldTier::Shown));
@@ -425,6 +427,7 @@ namespace Rtx
             }
             EXPECT_EQ(textures.getLiveCount(), TextureTable::sCapacity);
             EXPECT_EQ(textures.getResting().getCount(), 2u);
+            EXPECT_EQ(textures.getRoomMade(), 3u) << "each file that came to rest made room, though none was freed";
 
             EXPECT_EQ(textures.add(VFS::Path::NormalizedView("textures/tx_a.dds")), TextureIndex(5))
                 << "the oldest to rest";
@@ -432,6 +435,7 @@ namespace Rtx
             EXPECT_EQ(textures.add(VFS::Path::NormalizedView("textures/tx_c.dds")), sNoRow) << "none rests now";
             EXPECT_EQ(textures.getRefused(), 3u);
             EXPECT_EQ(textures.getResting().getCount(), 0u);
+            EXPECT_EQ(textures.getRoomMade(), 5u) << "the two freed for the takes, and nothing for the refusal";
             scene.compact();
             EXPECT_TRUE(textures.getFreed().empty()) << "each freed and taken over, which reads as an arrival";
             EXPECT_EQ(sorted(textures.getArrived()), (std::vector{ TextureIndex(3), TextureIndex(5) }));
@@ -559,6 +563,48 @@ namespace Rtx
             EXPECT_FALSE(untextured.isCutout());
         }
 
+        /// **A material reads its own row of transforms only where a map it holds stands at a unit moved apart from the
+        /// diffuse's**, as a replacer's window scrolls its light on unit nought and stands its frame on unit two: the
+        /// diffuse's own transform is the diffuse's unit's, and a moved unit nothing reads asks for nothing.
+        TEST(RtxSceneDescTest, aMaterialReadsItsOwnTransformsOnlyAtTheUnitsAMapItHoldsIsMovedApartFromTheDiffuse)
+        {
+            const osg::Vec4f scrolled(1.0f, 1.0f, 0.0f, 0.25f);
+            Material window{ .mDiffuse = TextureIndex(1), .mDark = TextureIndex(2), .mDarkUnit = 2 };
+            EXPECT_EQ(window.getUnitsApart(), 0u);
+            EXPECT_FALSE(window.readsUnitTransforms());
+            EXPECT_FALSE(window.readsMapsRow());
+
+            window.mUnitTransforms[0] = scrolled;
+            EXPECT_EQ(window.getTextureTransform(), scrolled);
+            EXPECT_EQ(window.getUnitsApart(), 1u << 2) << "the frame stands while the light scrolls";
+            EXPECT_FALSE(window.readsUnitTransforms()) << "the frame read untransformed, as no row says otherwise";
+            EXPECT_FALSE(window.readsMapsRow()) << "the material's own row says the dark map's unit is apart";
+
+            window.mUnitTransforms[2] = scrolled;
+            EXPECT_EQ(window.getUnitsApart(), 0u) << "both scroll alike, through the diffuse's";
+            EXPECT_TRUE(window.readsUnitTransforms()) << "and on another set than the diffuse's, through its own row";
+            EXPECT_TRUE(window.readsMapsRow());
+
+            window.mUnitTransforms[3] = osg::Vec4f(2.0f, 2.0f, 0.0f, 0.0f);
+            EXPECT_EQ(window.getUnitsApart(), 0u) << "a unit no map stands at";
+
+            // The diffuse's unit is whichever the content bound it at.
+            window.mDiffuseUnit = 3;
+            EXPECT_EQ(window.getTextureTransform(), osg::Vec4f(2.0f, 2.0f, 0.0f, 0.0f));
+            EXPECT_EQ(window.getUnitsApart(), 1u << 2);
+
+            // A unit a glow stands at as well, apart from the dark map's.
+            window.mEmissive = TextureIndex(3);
+            window.mEmissiveUnit = 5;
+            EXPECT_EQ(window.getUnitsApart(), (1u << 2) | (1u << 5));
+
+            // A mod's maps read the row whatever their transforms.
+            const Material decaled{ .mDiffuse = TextureIndex(1), .mDecal = TextureIndex(2), .mDecalUnit = 1 };
+            EXPECT_EQ(decaled.getUnitsApart(), 0u);
+            EXPECT_FALSE(decaled.readsUnitTransforms());
+            EXPECT_TRUE(decaled.readsMapsRow());
+        }
+
         /// A leaf card and a pane of glass carry the same alpha mode; the material's own alpha or the
         /// texture's tells them apart.
         ///
@@ -579,39 +625,74 @@ namespace Rtx
 
             // A texture that never reaches solid on a material that is all there: the Imperial
             // lantern's glass, which peaks at 119.
-            const Material lantern{ .mDiffuse = texture, .mAlphaMode = AlphaMode::Blend, .mDiffuseNeverSolid = true };
+            const Material lantern{
+                .mDiffuse = texture, .mAlphaMode = AlphaMode::Blend, .mDiffuseAlpha = DiffuseAlpha::NeverSolid
+            };
             EXPECT_TRUE(lantern.isTranslucent()) << "no mask, so the blend draws it at its alpha";
             EXPECT_NE(lantern.isTranslucent(), leaf.isTranslucent()) << "the texture's alpha decides";
             EXPECT_FALSE(lantern.isMedium()) << "a pane at an opacity of one, and no cloud";
             EXPECT_EQ(lantern.getAlphaTest().mReference, Shaders::ALPHA_PANE_CUTOFF)
                 << "what its blend draws as nothing is a hole";
             EXPECT_EQ(pane.getAlphaTest().mReference, Shaders::ALPHA_PANE_CUTOFF);
-            EXPECT_EQ(leaf.getAlphaTest().mReference, Material::sBlendCutoff);
+            EXPECT_EQ(leaf.getAlphaTest().mReference, Shaders::ALPHA_BLEND_CUTOFF);
+            EXPECT_EQ(leaf.getSoftEdgeFloor(), Shaders::ALPHA_PANE_CUTOFF) << "down to where its blend draws nothing";
 
             // **The leaf is soft-edged, and nothing beside it is**: the eye meets the texels its cut
             // drops by their alpha, and every other ray keeps the cut its alpha test says. A pane is see-through
-            // everywhere already, an untextured blend has no texel to read, and a test the content
-            // asked for is the rasterizer's discard.
+            // everywhere already, and an untextured blend has no texel to read.
             EXPECT_TRUE(leaf.isSoftEdged());
             EXPECT_FALSE(pane.isSoftEdged()) << "a material alpha below one is a pane for every ray";
             EXPECT_FALSE(lantern.isSoftEdged()) << "a texture that never closes is a pane for every ray";
             EXPECT_FALSE((Material{ .mAlphaMode = AlphaMode::Blend }.isSoftEdged())) << "no texel to composite";
 
+            // **A test of the content's own only takes texels away**: `objects.frag` discards what fails it and
+            // blends the rest at its alpha, so a pane stays a pane and a mask a soft edge under one, and a test
+            // that drops only what is under its reference raises the cut where it stands over the blend's.
             const Material testedWisp{ .mDiffuse = texture,
                 .mAlphaTest = { .mReference = 0.3f },
                 .mAlphaMode = AlphaMode::Blend,
-                .mDiffuseNeverSolid = true };
-            EXPECT_FALSE(testedWisp.isTranslucent()) << "a test cuts at its reference";
-            EXPECT_EQ(testedWisp.getAlphaTest().mReference, 0.3f);
-            EXPECT_FALSE(
-                (Material{ .mDiffuse = texture, .mAlphaTest = { .mReference = 0.3f }, .mAlphaMode = AlphaMode::Blend }
-                        .isSoftEdged()))
-                << "a test cuts at its reference for the eye as well";
+                .mDiffuseAlpha = DiffuseAlpha::NeverSolid };
+            EXPECT_TRUE(testedWisp.isTranslucent()) << "a pane under a test is a pane";
+            EXPECT_EQ(testedWisp.getAlphaTest().mReference, 0.3f) << "cut at the test, which drops more";
+
+            const Material glowCard{ .mDiffuse = texture,
+                .mAlphaTest = { .mReference = 0.0f, .mPasses = Shaders::ALPHA_PASSES_ABOVE },
+                .mAlphaMode = AlphaMode::Blend,
+                .mDiffuseAlpha = DiffuseAlpha::NeverSolid };
+            EXPECT_TRUE(glowCard.isTranslucent()) << "a glow card under `GREATER` nought, which was a solid sheet";
+            EXPECT_EQ(glowCard.getAlphaTest(),
+                (AlphaTest{ .mReference = Shaders::ALPHA_PANE_CUTOFF, .mPasses = Shaders::ALPHA_PASSES_ABOVE }))
+                << "the test drops less than the pane's own cut, on the side it passes";
+
+            const Material testedLeaf{
+                .mDiffuse = texture, .mAlphaTest = { .mReference = 0.3f }, .mAlphaMode = AlphaMode::Blend
+            };
+            EXPECT_TRUE(testedLeaf.isSoftEdged()) << "a mask under a test keeps the fringe the test passes";
+            EXPECT_EQ(testedLeaf.getAlphaTest(), AlphaTest{ .mReference = Shaders::ALPHA_BLEND_CUTOFF });
+            EXPECT_EQ(testedLeaf.getSoftEdgeFloor(), 0.3f) << "and the eye meets nothing the test drops";
+            const Material greaterLeaf{ .mDiffuse = texture,
+                .mAlphaTest = { .mReference = 0.3f, .mPasses = Shaders::ALPHA_PASSES_ABOVE },
+                .mAlphaMode = AlphaMode::Blend };
+            EXPECT_EQ(greaterLeaf.getAlphaTest(),
+                (AlphaTest{ .mReference = Shaders::ALPHA_BLEND_CUTOFF, .mPasses = Shaders::ALPHA_PASSES_ABOVE }))
+                << "on the sides the content's test passes, so a texel on its floor is dropped";
+
+            const Material highLeaf{
+                .mDiffuse = texture, .mAlphaTest = { .mReference = 0.75f }, .mAlphaMode = AlphaMode::Blend
+            };
+            EXPECT_FALSE(highLeaf.isSoftEdged()) << "a test over the mask's cut leaves no fringe";
+            EXPECT_EQ(highLeaf.getAlphaTest(), highLeaf.mAlphaTest);
+
+            const Material keepsUnder{ .mDiffuse = texture,
+                .mAlphaTest = { .mReference = 0.3f, .mPasses = Shaders::ALPHA_PASSES_BELOW },
+                .mAlphaMode = AlphaMode::Blend };
+            EXPECT_FALSE(keepsUnder.isSoftEdged()) << "a test that keeps what is under it folds into no cut";
+            EXPECT_EQ(keepsUnder.getAlphaTest(), keepsUnder.mAlphaTest);
 
             const Material addsWisp{ .mDiffuse = texture,
                 .mAlphaMode = AlphaMode::Blend,
                 .mBlend = BlendKind::Add,
-                .mDiffuseNeverSolid = true };
+                .mDiffuseAlpha = DiffuseAlpha::NeverSolid };
             EXPECT_FALSE(addsWisp.isTranslucent()) << "an additive sheet covers nothing";
             EXPECT_FALSE((Material{ .mDiffuse = texture, .mAlphaMode = AlphaMode::Blend, .mBlend = BlendKind::Add }
                     .isSoftEdged()))
@@ -647,16 +728,19 @@ namespace Rtx
             constexpr TextureIndex texture(3);
             constexpr float faint = 0.3f;
 
-            const Material cloud{
-                .mDiffuse = texture, .mOpacity = faint, .mAlphaMode = AlphaMode::Blend, .mDiffuseNeverSolid = true
-            };
+            const Material cloud{ .mDiffuse = texture,
+                .mOpacity = faint,
+                .mAlphaMode = AlphaMode::Blend,
+                .mDiffuseAlpha = DiffuseAlpha::NeverSolid };
             EXPECT_TRUE(cloud.isMedium());
             EXPECT_TRUE(cloud.getTraversed().mMedium) << "and the placements wearing it are told";
 
             const Material stained{ .mDiffuse = texture, .mOpacity = faint, .mAlphaMode = AlphaMode::Blend };
             EXPECT_FALSE(stained.isMedium()) << "paint that closes is something to stop on";
 
-            const Material lantern{ .mDiffuse = texture, .mAlphaMode = AlphaMode::Blend, .mDiffuseNeverSolid = true };
+            const Material lantern{
+                .mDiffuse = texture, .mAlphaMode = AlphaMode::Blend, .mDiffuseAlpha = DiffuseAlpha::NeverSolid
+            };
             EXPECT_FALSE(lantern.isMedium()) << "a material that is all there is a pane, whatever its paint does";
 
             const Material glass{ .mOpacity = faint, .mAlphaMode = AlphaMode::Blend };
@@ -1489,7 +1573,7 @@ namespace Rtx
             // A material crossing opaque re-classes every placement wearing it; a texture scrolling
             // under it re-classes none.
             Material worn = scene.materials().getRows()[glass];
-            worn.mTextureTransform = osg::Vec4f(1.0f, 1.0f, 0.25f, 0.0f);
+            worn.mUnitTransforms[0] = osg::Vec4f(1.0f, 1.0f, 0.25f, 0.0f);
             scene.setMaterial(glass, worn);
             EXPECT_TRUE(scene.placements().getMoved().empty())
                 << "a texture scrolling reported the placements wearing it";
@@ -1502,7 +1586,7 @@ namespace Rtx
             // A move and a fade in the same frame are one row, named once: it is written whole, so a
             // second name would write it again for nothing.
             const osg::Matrixf stood = scene.placements().getRows()[two].mInstance.mTransform;
-            scene.placements().move(two, osg::Matrixf::translate(0.0f, 0.0f, 5.0f));
+            scene.placements().move(two, osg::Matrixf::translate(0.0f, 0.0f, 5.0f), Stander::Walk);
             scene.placements().fade(two, 0.25f);
             EXPECT_EQ(sorted(scene.placements().getMoved()), (std::vector{ two }));
             EXPECT_EQ(scene.placements().getRows()[two].mPrevious, stood) << "a move forgot where it was";
@@ -1524,7 +1608,7 @@ namespace Rtx
             // **And a jump to where a walk moved it, with no hand-over between, is motionless too**: the walk's
             // step is no motion once the slot is said to have jumped there.
             const osg::Matrixf further = osg::Matrixf::translate(4100.0f, 0.0f, 5.0f);
-            EXPECT_TRUE(scene.placements().move(two, further));
+            EXPECT_TRUE(scene.placements().move(two, further, Stander::Walk));
             EXPECT_FALSE(scene.placements().jump(two, further)) << "it already stands there";
             EXPECT_EQ(scene.placements().getRows()[two].mPrevious, further) << "the walk's step carried as motion";
             scene.placements().advance();
@@ -2358,7 +2442,7 @@ namespace Rtx
                     SceneDesc scene(identities);
                     Testing::addMesh(scene,
                         MeshArrays{ .mPositions = Testing::sUnitQuad,
-                            .mSecondTexCoords = coords,
+                            .mExtraTexCoords = coords,
                             .mIndices = Testing::sQuadIndices });
                 },
                 "a texture coordinate that is not finite");
@@ -2771,7 +2855,8 @@ namespace Rtx
             const std::vector<osg::Vec3f> tooMany(MeshTable::sVertexBlock + 1);
             const std::array<std::uint32_t, 3> triangle{ 0, 1, 2 };
 
-            const Result<void, std::string> pastABlock = MeshTable::checkFits(tooMany.size(), triangle.size());
+            const Result<void, std::string> pastABlock
+                = MeshTable::checkFits(MeshArrays{ .mPositions = tooMany, .mIndices = triangle });
             ASSERT_FALSE(pastABlock.isOk());
             EXPECT_EQ(pastABlock.error(),
                 "its " + std::to_string(MeshTable::sVertexBlock + 1) + " vertices and 3 indices are past the "
@@ -2781,7 +2866,22 @@ namespace Rtx
             // And exactly a block is not too many, so the refusal is a boundary and not a ban.
             const MeshArrays aBlock{ .mPositions = std::span(tooMany).first(MeshTable::sVertexBlock),
                 .mIndices = triangle };
-            EXPECT_TRUE(MeshTable::checkFits(aBlock.mPositions.size(), aBlock.mIndices.size()).isOk());
+            EXPECT_TRUE(MeshTable::checkFits(aBlock).isOk());
+
+            // **The sets past the first are one run too**: two over half a block of vertices are past it, two over
+            // half a block exactly are not.
+            const std::size_t half = MeshTable::sVertexBlock / 2;
+            const std::vector<osg::Vec2f> twoSets(2 * (half + 1));
+            const Result<void, std::string> setsPastABlock = MeshTable::checkFits(MeshArrays{
+                .mPositions = std::span(tooMany).first(half + 1), .mExtraTexCoords = twoSets, .mIndices = triangle });
+            ASSERT_FALSE(setsPastABlock.isOk());
+            EXPECT_EQ(setsPastABlock.error(),
+                "its " + std::to_string(2 * (half + 1)) + " texture coordinates past its first set are past the "
+                    + std::to_string(MeshTable::sVertexBlock) + " one block of their buffer holds");
+            EXPECT_TRUE(MeshTable::checkFits(MeshArrays{ .mPositions = std::span(tooMany).first(half),
+                                                 .mExtraTexCoords = std::span(twoSets).first(2 * half),
+                                                 .mIndices = triangle })
+                    .isOk());
             SceneDesc scene(identities);
             Testing::addMesh(scene, aBlock);
 

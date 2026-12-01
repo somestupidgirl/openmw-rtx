@@ -163,6 +163,7 @@ openmw_rtx_layer(
         scene/meshdigest.hpp
         scene/meshtable.hpp
         scene/packedstreams.hpp
+        scene/placementkey.hpp
         scene/placementtable.hpp
         scene/refusal.hpp
         scene/refusals.hpp
@@ -234,6 +235,8 @@ openmw_rtx_layer(
         frame/camera.cpp
         frame/framepast.cpp
         frame/framesampling.cpp
+        frame/historylength.cpp
+        frame/lampchanges.cpp
         frame/specularalbedo.cpp
         frame/spritelistsize.cpp
         frame/upscale.cpp
@@ -245,6 +248,8 @@ openmw_rtx_layer(
         frame/frameoptions.hpp
         frame/framepast.hpp
         frame/framesampling.hpp
+        frame/historylength.hpp
+        frame/lampchanges.hpp
         frame/reconstruction.hpp
         frame/specularalbedo.hpp
         frame/spritelistsize.hpp
@@ -324,6 +329,7 @@ openmw_rtx_layer(
     mirror
     openmw-rtx-renderer
     SOURCES
+        mirror/billboardfacing.cpp
         mirror/cells/cellgrid.cpp
         mirror/cells/cellplacer.cpp
         mirror/cells/cellreader.cpp
@@ -354,6 +360,7 @@ openmw_rtx_layer(
         mirror/statereading.cpp
         mirror/surfacedescription.cpp
     HEADERS
+        mirror/billboardfacing.hpp
         mirror/cells/cellgrid.hpp
         mirror/cells/cellplacer.hpp
         mirror/cells/cellreader.hpp

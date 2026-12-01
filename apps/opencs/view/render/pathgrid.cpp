@@ -398,8 +398,7 @@ namespace CSVRender
         const CSMWorld::Pathgrid* source = getPathgridSource();
         if (source)
         {
-            CSMWorld::IdTree* model
-                = &dynamic_cast<CSMWorld::IdTree&>(*mData.getTableModel(CSMWorld::UniversalId::Type_Pathgrids));
+            CSMWorld::IdTree* model = &mData.getTableModel<CSMWorld::IdTree>(CSMWorld::UniversalId::Type_Pathgrids);
 
             // Want to remove nodes from end of list first
             std::sort(mSelected.begin(), mSelected.end(), std::greater<std::int32_t>());
@@ -407,10 +406,10 @@ namespace CSVRender
             std::int32_t recordIndex = mPathgridCollection.getIndex(mId);
             std::int32_t parentColumn = mPathgridCollection.findColumnIndex(CSMWorld::Columns::ColumnId_PathgridPoints);
 
-            for (std::uint16_t& row : mSelected)
+            for (std::uint16_t pointIndex : mSelected)
             {
                 commands.push(new CSMWorld::DeleteNestedCommand(
-                    *model, mId.getRefIdString(), static_cast<std::int32_t>(row), parentColumn));
+                    *model, mId.getRefIdString(), static_cast<std::int32_t>(pointIndex), parentColumn));
             }
 
             // Fix/remove edges
@@ -499,8 +498,7 @@ namespace CSVRender
                 }
             }
 
-            CSMWorld::IdTree* model
-                = &dynamic_cast<CSMWorld::IdTree&>(*mData.getTableModel(CSMWorld::UniversalId::Type_Pathgrids));
+            CSMWorld::IdTree* model = &mData.getTableModel<CSMWorld::IdTree>(CSMWorld::UniversalId::Type_Pathgrids);
             std::int32_t parentColumn = mPathgridCollection.findColumnIndex(CSMWorld::Columns::ColumnId_PathgridEdges);
 
             std::set<std::int32_t, std::greater<std::int32_t>>::iterator row;
@@ -552,11 +550,14 @@ namespace CSVRender
             {
                 temp = *source;
 
-                for (std::uint16_t& it : mSelected)
+                for (std::uint16_t pointIndex : mSelected)
                 {
-                    temp.mPoints[it].mX = static_cast<std::int32_t>(temp.mPoints[it].mX + mMoveOffset.x());
-                    temp.mPoints[it].mY = static_cast<std::int32_t>(temp.mPoints[it].mY + mMoveOffset.y());
-                    temp.mPoints[it].mZ = static_cast<std::int32_t>(temp.mPoints[it].mZ + mMoveOffset.z());
+                    temp.mPoints[pointIndex].mX
+                        = static_cast<std::int32_t>(temp.mPoints[pointIndex].mX + mMoveOffset.x());
+                    temp.mPoints[pointIndex].mY
+                        = static_cast<std::int32_t>(temp.mPoints[pointIndex].mY + mMoveOffset.y());
+                    temp.mPoints[pointIndex].mZ
+                        = static_cast<std::int32_t>(temp.mPoints[pointIndex].mZ + mMoveOffset.z());
                 }
 
                 source = &temp;
@@ -672,8 +673,7 @@ namespace CSVRender
     void Pathgrid::addEdge(
         CSMWorld::CommandMacro& commands, const CSMWorld::Pathgrid& source, std::uint16_t node1, std::uint16_t node2)
     {
-        CSMWorld::IdTree* model
-            = &dynamic_cast<CSMWorld::IdTree&>(*mData.getTableModel(CSMWorld::UniversalId::Type_Pathgrids));
+        CSMWorld::IdTree* model = &mData.getTableModel<CSMWorld::IdTree>(CSMWorld::UniversalId::Type_Pathgrids);
 
         std::int32_t recordIndex = mPathgridCollection.getIndex(mId);
         std::int32_t parentColumn = mPathgridCollection.findColumnIndex(CSMWorld::Columns::ColumnId_PathgridEdges);
