@@ -136,6 +136,7 @@ elseif(APPLE)
             localtimeposix.cpp
             memorylinux.cpp
             platformposix.cpp
+            processholdmacos.cpp
             sharedmemoryposix.cpp
             threadmacos.cpp
             userhomeposix.cpp

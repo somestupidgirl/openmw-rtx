@@ -11,34 +11,18 @@
 
 namespace Crash::Monitor
 {
-    GameProcess::GameProcess(std::uint32_t id)
-        : mId(id)
-    {
-    }
-
-    void GameProcess::Closing::close(const Handle) noexcept {}
-
-    Ending GameProcess::end() const
-    {
-        return Ending::Failed;
-    }
-
-    bool GameProcess::isHeld() const
+    bool isHeld(const Platform::ProcessHold&)
     {
         return false;
     }
 
-    std::optional<std::uint32_t> GameProcess::exitCode() const
+    std::optional<std::uint32_t> exitCode(const Platform::ProcessHold&)
     {
         return std::nullopt;
     }
 
-    bool GameProcess::isGone() const
-    {
-        return true;
-    }
-
-    bool GameProcess::readWhole(const SnapshotStamp&, const std::function<bool(const crashpad::ProcessSnapshot&)>&) const
+    bool readWhole(const Platform::ProcessHold&, const SnapshotStamp&,
+        const std::function<bool(const crashpad::ProcessSnapshot&)>&)
     {
         return false;
     }
