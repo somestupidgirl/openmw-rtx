@@ -4,7 +4,7 @@ Not the fork's supported route (`./omw` builds on Linux and Windows): a port for
 
 1. The pinned vcpkg registry (`tools/omw/pins.py` VCPKG_REGISTRY) in `out/mac/vcpkg`, with vcpkg-tool's
    `vcpkg-macos` as `out/mac/vcpkg/vcpkg`; `brew install nasm` (ffmpeg's assembler).
-2. `vcpkg.json` (the fork's without clang-tidy, Qt and the Linux-only ports) in `out/mac/manifest`, beside a
+2. `vcpkg.json` (the fork's without clang-tidy and the Linux-only ports) in `out/mac/manifest`, beside a
    `vcpkg-configuration.json` naming `vcpkg/ports` and this folder as overlays; then, there:
    `VCPKG_ROOT=../vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1 ../vcpkg/vcpkg install --triplet x64-osx-openmw
    --host-triplet arm64-osx --x-install-root=../installed`.

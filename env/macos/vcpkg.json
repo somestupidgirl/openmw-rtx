@@ -36,6 +36,35 @@
     },
     "vulkan-headers",
     "zlib",
-    "boost-filesystem"
+    "boost-filesystem",
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": [
+        "concurrent",
+        "doubleconversion",
+        "freetype",
+        "gui",
+        "harfbuzz",
+        "jpeg",
+        "network",
+        "opengl",
+        "pcre2",
+        "png",
+        "thread",
+        "widgets",
+        "zstd"
+      ]
+    },
+    "qtsvg",
+    "qttranslations",
+    {
+      "name": "qttools",
+      "default-features": false,
+      "features": [
+        "linguist"
+      ]
+    },
+    "unshield"
   ]
 }
