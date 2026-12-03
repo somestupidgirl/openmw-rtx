@@ -67,6 +67,7 @@ target_sources(
                 appendfile.hpp
                 fifo.hpp
                 file.hpp
+                filestat.hpp
                 glibctext.hpp
                 gpu.hpp
                 heap.hpp
@@ -86,6 +87,7 @@ if(WIN32)
         PRIVATE
             appendfilewin32.cpp
             fifowin32.cpp
+            filestatwin32.cpp
             filewin32.cpp
             gpu.cpp
             gpuwin32.cpp
@@ -106,6 +108,7 @@ elseif(LINUX)
             appendfileposix.cpp
             fifoposix.cpp
             fileposix.cpp
+            filestatposix.cpp
             gpu.cpp
             gpulinux.cpp
             heapposix.cpp
@@ -147,4 +150,12 @@ else()
         "The platform is written for Linux and Windows alone: "
         "${CMAKE_SYSTEM_NAME} needs files of its own in components/platform"
     )
+endif()
+
+# **What every program of ThreadSanitizer's flavour links, and no other flavour compiles** (`tsanlookuplinux.cpp`):
+# its objects and no archive, as nothing calls the one function it defines, which a library's lookup finds in the
+# program's dynamic symbols. `openmw_link_tree` links it into each program.
+if(LINUX AND OPENMW_SANITIZER STREQUAL "thread")
+    add_library(openmw-tsan-lookup OBJECT tsanlookuplinux.cpp)
+    target_link_options(openmw-tsan-lookup INTERFACE "LINKER:--export-dynamic-symbol=dlvsym")
 endif()

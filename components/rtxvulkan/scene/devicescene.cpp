@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include <components/rtx/renderer/scenestats.hpp>
 #include <components/rtx/scene/scenedesc.hpp>
 #include <components/rtx/shaders/scene.h>
 #include <components/rtxvulkan/device/memory/batch.hpp>
@@ -57,10 +58,7 @@ namespace Rtx
             mPasses.mSkin.record(batch.getCommands(), skinning(scene, FrameSlot{ copy }), uploads);
         mAcceleration.build(batch, uploads, scene, mRecords.rows(), mPasses.mTopLevelPack);
 
-        // Every texture the table holds draws the stand-in until residency stands it.
-        standInTaken(scene);
         mBuiltMeshes = scene.meshes().getRevision();
-        mReleasedMeshes = scene.meshes().getFreedCount();
         mBuiltStructure = scene.getStructureRevision();
         mBuiltFrom = scene.getIdentity();
         mCounts = scene.placements().getCounts();
@@ -71,29 +69,6 @@ namespace Rtx
         // And the ground that arrived flattened, off that copy: a scene built from nothing is
         // traced before any placement, and a composite stood empty is undefined until baked.
         bakeGround(batch.getCommands(), FrameSlot{}, nullptr, uploads);
-    }
-
-    void DeviceScene::standInTaken(const SceneDesc& scene)
-    {
-        // By the table's revision and not its arrivals, which a caller that has not compacted cannot read: a walk of
-        // the rows on a hand-over a slot was taken in, which every slot standing already passes over.
-        if (scene.textures().getRevision() == mStoodInRevision)
-            return;
-        mStoodInRevision = scene.textures().getRevision();
-        mEveryTexture.clear();
-        for (std::uint32_t at = 0; at < scene.textures().getRows().size(); ++at)
-            if (scene.textures().isLive(TextureIndex(at)))
-                mEveryTexture.push_back(TextureIndex(at));
-        mTextures.standIn(mEveryTexture);
-    }
-
-    void DeviceScene::releaseFreed(const SceneDesc& scene)
-    {
-        if (const std::uint64_t freed = scene.meshes().getFreedCount(); freed != mReleasedMeshes)
-        {
-            mAcceleration.release(scene.meshes().getFreed());
-            mReleasedMeshes = freed;
-        }
     }
 
     Skinning DeviceScene::skinning(const SceneDesc& scene, const FrameSlot slot, GpuTimer* const timer)
@@ -133,8 +108,6 @@ namespace Rtx
     {
         assert(scene.getIdentity() == mBuiltFrom && "an extension of a scene this slot was not built from");
 
-        releaseFreed(scene);
-
         // **The buffers stage both kinds of arrival**: a material's layer and mask runs arrive without a mesh where
         // the mesh it stands on is one the scene holds already — a cell's flat ground, which one geometry is one mesh
         // of (`SceneDesc::addMesh`).
@@ -156,14 +129,14 @@ namespace Rtx
         }
         mAcceleration.standStructures(batch, extending.mArena, scene, mBuffers.getPositions(), timer, ops);
 
-        // Residency's operations, and then every slot the table took since that stands nothing yet.
+        // Every slot the table took since draws the stand-in, and then residency's operations.
+        mTextures.reserve(scene.textures().getRows().size());
         mTextures.execute(TextureArray::Executing{ .mBatch = batch,
                               .mPasses = mPasses.mTextures,
                               .mArrival = extending.mArrival,
                               .mArena = extending.mArena,
                               .mTimer = timer },
             ops);
-        standInTaken(scene);
 
         mBuiltStructure = scene.getStructureRevision();
     }
@@ -171,11 +144,6 @@ namespace Rtx
     bool DeviceScene::place(const SceneDesc& scene, const Placing& placing)
     {
         assert(scene.getIdentity() == mBuiltFrom && "a placement of a scene this slot was not built from");
-
-        // What the scene let go of, given back here too: walking away from a ring frees its meshes
-        // and nothing arrives to take them over until the next ring, so a frame that only places
-        // is the one that must not hold their structures.
-        releaseFreed(scene);
 
         // Once, for the slots that changed, and both halves read it: a nine-by-nine exterior is
         // fifty thousand rows with a matrix inverse apiece, and a frame changes a hundred.
@@ -229,18 +197,17 @@ namespace Rtx
         };
     }
 
-    void DeviceScene::readStats(SceneStats& stats) const
+    SceneStats DeviceScene::getStats() const
     {
+        SceneStats stats;
         stats.mInstances = mCounts;
         stats.mInstanceSlots = mAcceleration.getInstanceSlots();
         stats.mTableBytes = mBuffers.getBytes() + mSkinTables.getBytes();
         stats.mGeometryBytes = mBuffers.getGeometryBytes() + mAcceleration.getIndexBytes();
         stats.mWorkBytes = mAcceleration.getWorkBytes();
 
-        // Read every placement and not with the rest of the report, because a placement is
-        // where the answer lands: the queries a build wrote are read some placements later, so a
-        // pair read at the build would be the nought that stands between the question and its
-        // answer. `BottomLevelStore::getCompactableBytes` says why it is not asked for sooner.
+        // As the placements so far left it: the queries a build wrote are read some placements later
+        // (`BottomLevelStore::getCompactableBytes`).
         stats.mCompactableBytes = mAcceleration.getCompactableBytes();
         stats.mCompactableNowBytes = mAcceleration.getCompactableNowBytes();
         stats.mTightness = mAcceleration.getTightness();
@@ -254,5 +221,6 @@ namespace Rtx
         stats.mTextureBytes = textures.mBytes + textures.mCanvasBytes;
         stats.mTextureBytesBySource = textures.mBySource;
         stats.mTextureBytesBySource.mGroundComposites += textures.mCanvasBytes;
+        return stats;
     }
 }

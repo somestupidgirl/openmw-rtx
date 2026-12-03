@@ -12,11 +12,13 @@
 #include <components/rtx/frame/camera.hpp>
 #include <components/rtx/frame/upscale.hpp>
 #include <components/rtx/renderer/framedescriber.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/framesinflight.hpp>
 #include <components/rtx/renderer/nulldevice.hpp>
 #include <components/rtx/renderer/nullrenderer.hpp>
 #include <components/rtx/renderer/picturerenderer.hpp>
 #include <components/rtx/renderer/renderer.hpp>
+#include <components/rtx/renderer/rendereroptions.hpp>
 #include <components/rtx/renderer/residency.hpp>
 #include <components/rtx/renderer/sceneuploader.hpp>
 #include <components/rtx/renderer/slot.hpp>
@@ -179,7 +181,7 @@ namespace Rtx
             Testing::addModel(scene, VFS::Path::NormalizedView("textures/one.dds"));
 
             const auto hand = [&](const SceneSlot slot) {
-                residency.openFrame(renderer, feed);
+                residency.openFrame(renderer, feed, {});
                 const SceneUpload::Kind kind
                     = uploader
                           .hand(renderer,
@@ -210,7 +212,7 @@ namespace Rtx
                     .mKind);
             EXPECT_EQ(renderer.describeHeld(view).mIdentity, scene.getIdentity());
 
-            residency.forgetScene(view, feed);
+            residency.forgetScene(view, feed, renderer);
             renderer.dropViewScene(view);
             EXPECT_EQ(renderer.addViewScene(), SceneSlot::view(0));
             EXPECT_EQ(renderer.describeHeld(SceneSlot::view(0)).mIdentity, SceneIdentity{})

@@ -325,13 +325,11 @@ namespace Rtx
             return profile;
         }
 
-        // **What the shaders lean on that no feature names.** The upscaler's luma pyramid swaps
-        // within quads (`ffx_spd.h`), and the trace's stages list their tiles and landings by ballot
-        // and count by sum (`bounce.comp`, `visibility.comp`), where Vulkan guarantees basic subgroup
-        // operations alone; and every push block is held to Vulkan 1.4's minimum, which a device
-        // reporting 1.4 and less breaks.
-        constexpr std::array<std::pair<VkSubgroupFeatureFlagBits, std::string_view>, 3> sOperations{ {
-            { VK_SUBGROUP_FEATURE_QUAD_BIT, "quad" },
+        // **What the shaders lean on that no feature names.** The trace's stages list their tiles and
+        // landings by ballot and count by sum (`bounce.comp`, `visibility.comp`), where Vulkan
+        // guarantees basic subgroup operations alone; and every push block is held to Vulkan 1.4's
+        // minimum, which a device reporting 1.4 and less breaks.
+        constexpr std::array<std::pair<VkSubgroupFeatureFlagBits, std::string_view>, 2> sOperations{ {
             { VK_SUBGROUP_FEATURE_BALLOT_BIT, "ballot" },
             { VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, "arithmetic" },
         } };
@@ -368,6 +366,20 @@ namespace Rtx
         if (pushed < sPushConstantsFloor)
         {
             profile.mObstacle = std::format("push constants of {} bytes, under {}", pushed, sPushConstantsFloor);
+            return profile;
+        }
+
+        const VkPhysicalDeviceLimits& limits = properties.mProperties2.properties.limits;
+        const std::uint32_t lanes = std::min(limits.maxComputeWorkGroupInvocations, limits.maxComputeWorkGroupSize[0]);
+        if (lanes < sWorkgroupLanesFloor)
+        {
+            profile.mObstacle = std::format("compute workgroups of {} lanes, under {}", lanes, sWorkgroupLanesFloor);
+            return profile;
+        }
+        if (limits.maxComputeSharedMemorySize < sSharedMemoryFloor)
+        {
+            profile.mObstacle = std::format("{} bytes of a compute workgroup's shared memory, under {}",
+                limits.maxComputeSharedMemorySize, sSharedMemoryFloor);
             return profile;
         }
 

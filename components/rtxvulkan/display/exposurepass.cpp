@@ -31,8 +31,11 @@ namespace Rtx
     }
 
     ExposurePass::ExposurePass(const Device& device)
-        : mHistogramPipeline(device, sHistogramBindings, {}, "histogram.comp.spv", "histogram")
-        , mReducePipeline(device, sReduceBindings, {}, "exposure.comp.spv", "exposure")
+        : mHistogramLayout(computeLayout<Shaders::HistogramConstants>(device, sHistogramBindings))
+        , mHistogramPipeline(
+              device, { .mLayout = mHistogramLayout, .mModule = "histogram.comp.spv", .mName = "histogram" })
+        , mReduceLayout(computeLayout<Shaders::ExposureConstants>(device, sReduceBindings))
+        , mReducePipeline(device, { .mLayout = mReduceLayout, .mModule = "exposure.comp.spv", .mName = "exposure" })
         , mHistogram(Buffer::deviceLocal(device, Shaders::EXPOSURE_BINS * sizeof(std::uint32_t),
               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "histogram"))
         // `TRANSFER_SRC` because the exposure is the whole of what this pass produces and so the
@@ -47,8 +50,8 @@ namespace Rtx
                   | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
               "picture exposure"))
     {
-        // **A day's, before any frame**, which is where an eye with no past starts: the pyramid's
-        // first halving reads what the frame before ended on (`BloomPass::record`), and the first
+        // **A day's, before any frame**: the pyramid's first halving and the trace's glows read what the
+        // frame before ended on (`BloomPass::record`, `GpuTables::mShownExposure`), and the first
         // frame has none. A buffer nobody wrote is whatever the allocation held. And a picture's
         // one, written once beside it: video memory, as everything written once is.
         const float day = Shaders::EXPOSURE_DAY;
@@ -70,8 +73,8 @@ namespace Rtx
         mExposure.updateInline(commands, Use::sBufferShaderReadWrite, std::as_bytes(std::span(&value, 1)));
     }
 
-    void ExposurePass::record(VkCommandBuffer commands, const Image& frame, float elapsedSeconds,
-        const std::optional<EyeStart> reset, float bias, GpuTimer* timer) const
+    void ExposurePass::record(VkCommandBuffer commands, const Image& frame, float elapsedSeconds, const EyePast past,
+        float bias, GpuTimer* timer) const
     {
         const GpuZone timed(timer, commands, FrameZone::Exposure);
 
@@ -104,9 +107,7 @@ namespace Rtx
         const Shaders::ExposureConstants counted{
             .mPixels = frame.getWidth() * frame.getHeight(),
             .mElapsed = elapsedSeconds,
-            .mReset = !reset.has_value()  ? Shaders::EXPOSURE_RESET_NONE
-                : *reset == EyeStart::Day ? Shaders::EXPOSURE_RESET_DAY
-                                          : Shaders::EXPOSURE_RESET_SETTLED,
+            .mReset = past == EyePast::Lost ? 1u : 0u,
             .mBias = bias,
         };
 

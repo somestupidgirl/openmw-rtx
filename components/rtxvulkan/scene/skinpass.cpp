@@ -15,6 +15,7 @@
 #include <components/rtxvulkan/device/gputimer.hpp>
 #include <components/rtxvulkan/device/memory/barriers.hpp>
 #include <components/rtxvulkan/device/memory/blockedbuffer.hpp>
+#include <components/rtxvulkan/device/memory/blockrun.hpp>
 #include <components/rtxvulkan/device/memory/frameslots.hpp>
 #include <components/rtxvulkan/device/memory/imageuse.hpp>
 #include <components/rtxvulkan/device/memory/uploads.hpp>
@@ -49,13 +50,15 @@ namespace Rtx
     }
 
     SkinPass::SkinPass(const Device& device)
-        : mSkin(device, {}, {}, "skin.comp.spv", "skin")
-        , mMorph(device, {}, {}, "morph.comp.spv", "morph")
+        : mSkinLayout(computeLayout<Shaders::SkinConstants>(device, {}))
+        , mSkin(device, { .mLayout = mSkinLayout, .mModule = "skin.comp.spv", .mName = "skin" })
+        , mMorphLayout(computeLayout<Shaders::MorphConstants>(device, {}))
+        , mMorph(device, { .mLayout = mMorphLayout, .mModule = "morph.comp.spv", .mName = "morph" })
     {
     }
 
-    void SkinPass::pose(VkCommandBuffer commands, const Skinning& what, const MeshIndex index, BlockedBuffer& into,
-        BlockedBuffer& normalsInto, BlockedBuffer& tangentsInto, const Pipeline*& bound) const
+    void SkinPass::pose(VkCommandBuffer commands, const Skinning& what, const MeshIndex index, const BlockRun& into,
+        const BlockRun& normalsInto, const BlockRun& tangentsInto, const Pipeline*& bound) const
     {
         const SceneDesc& scene = what.mScene;
         SkinTables& tables = what.mTables;
@@ -146,7 +149,7 @@ namespace Rtx
         // One pipeline bound at a time, and a bind only where the kind changes: a crowd is one
         // kind for most of its length.
         const Pipeline* bound = nullptr;
-        BlockedBuffer& into = what.mPoses.at(what.mSlot);
+        const BlockRun& into = what.mPoses.at(what.mSlot).getRun();
         for (const MeshIndex index : posing)
             pose(commands, what, index, into, what.mNormals, what.mTangents, bound);
 
@@ -167,7 +170,7 @@ namespace Rtx
             if (recorded)
                 handOver(commands, Use::sBufferComputeWrite, Use::sBufferComputeWrite);
 
-            BlockedBuffer& into = what.mPoses.at(FrameSlot{ copy });
+            const BlockRun& into = what.mPoses.at(FrameSlot{ copy }).getRun();
             for (const MeshIndex index : arrived)
             {
                 if (!posable(what.mScene.meshes().getRows()[index]))

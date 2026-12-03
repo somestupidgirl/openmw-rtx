@@ -10,10 +10,13 @@
 #include <components/rtx/mirror/cells/cellgrid.hpp>
 #include <components/rtx/mirror/extractionstats.hpp>
 #include <components/rtx/preprocess/contentstats.hpp>
+#include <components/rtx/renderer/crossinghold.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/framespend.hpp>
 #include <components/rtx/renderer/renderer.hpp>
 #include <components/rtx/renderer/residency.hpp>
 #include <components/rtx/renderer/sceneuploader.hpp>
+#include <components/rtx/renderer/worldlack.hpp>
 #include <components/rtx/shaders/visibility.h>
 #include <components/rtx/world/frameworld.hpp>
 
@@ -74,12 +77,12 @@ namespace MWRender
         /// `Rtx::CellStreamer::getCellsToShow`: set by a covered frame alone, whose wait it is.
         std::uint32_t mCellsToShow = 0;
 
-        /// How long a crossing since the frame before held the game on the loading screen for its band
-        /// (`RtxRenderer::standWhole`), nothing where none did.
-        std::optional<double> mHeldAtCrossingMs{};
+        /// What a crossing since the frame before held the game for (`RtxRenderer::standWhole`), nothing where none
+        /// did.
+        std::optional<Rtx::CrossingHold> mHeldAtCrossing{};
 
         /// What residency planned, issued and held as the world was handed over (`Rtx::Residency::getReport`): its
-        /// demanded residents that stand nothing yet among it.
+        /// shown residents that stand nothing yet among it.
         Rtx::ResidencyReport mResidency{};
 
         /// Whether the world stood paused for this frame: the game's own flag, as the frame was
@@ -106,13 +109,13 @@ namespace MWRender
 
         WalkReport mWalked{};
 
-        /// Whether this frame drew the whole world: nothing of its reach left to stand, no image
-        /// still being made, and nothing arrived. What a stop starts measuring after, because the
-        /// frame after it draws what this one drew.
-        bool isWhole() const
+        /// What this frame lacked of the whole world: the cells left to stand, the images and meshes
+        /// still being made, and whether anything arrived (`Rtx::WorldLack`, which holds the rules).
+        Rtx::WorldLack lack() const
         {
-            return mCellsToStand == 0 && mResidency.mMissingDemanded.total() == 0
-                && mUpload.mKind == Rtx::SceneUpload::Kind::Placed;
+            return Rtx::WorldLack{ .mCellsToStand = mCellsToStand,
+                .mMissing = mResidency.mMissingShown,
+                .mArriving = mUpload.mKind != Rtx::SceneUpload::Kind::Placed };
         }
     };
 

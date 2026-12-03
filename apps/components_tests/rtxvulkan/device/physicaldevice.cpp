@@ -93,6 +93,9 @@ namespace Rtx
                 mProperties.mVulkan13.maxSubgroupSize = 32;
                 mProperties.mVulkan13.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 mProperties.mProperties2.properties.limits.maxPushConstantsSize = sPushConstantsFloor;
+                mProperties.mProperties2.properties.limits.maxComputeWorkGroupInvocations = 1024;
+                mProperties.mProperties2.properties.limits.maxComputeWorkGroupSize[0] = 1024;
+                mProperties.mProperties2.properties.limits.maxComputeSharedMemorySize = 32768;
                 mProperties.mVulkan12.shaderSignedZeroInfNanPreserveFloat32 = VK_TRUE;
 
                 // The arrays bound after use, at the million NVIDIA's drivers state.
@@ -320,16 +323,16 @@ namespace Rtx
                 }
             }
             {
-                // Quads in the fragment stage alone, and in compute only the basic operations.
-                Card fragmentQuads(&describeTuring);
-                fragmentQuads.mProperties.mVulkan11.subgroupSupportedStages = VK_SHADER_STAGE_FRAGMENT_BIT;
-                EXPECT_EQ(fragmentQuads.profile().mObstacle, "no quad subgroup operations in compute shaders");
+                // Subgroups in the fragment stage alone, and in compute only the basic operations.
+                Card fragmentAlone(&describeTuring);
+                fragmentAlone.mProperties.mVulkan11.subgroupSupportedStages = VK_SHADER_STAGE_FRAGMENT_BIT;
+                EXPECT_EQ(fragmentAlone.profile().mObstacle, "no ballot subgroup operations in compute shaders");
 
                 Card basic(&describeTuring);
                 basic.mProperties.mVulkan11.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
-                EXPECT_EQ(basic.profile().mObstacle, "no quad subgroup operations in compute shaders");
+                EXPECT_EQ(basic.profile().mObstacle, "no ballot subgroup operations in compute shaders");
 
-                // Each of the other two the stages lean on, missing alone.
+                // Each of the two the stages lean on, missing alone, and the quads no shader swaps within.
                 Card noBallot(&describeTuring);
                 noBallot.mProperties.mVulkan11.subgroupSupportedOperations
                     &= ~VkSubgroupFeatureFlags{ VK_SUBGROUP_FEATURE_BALLOT_BIT };
@@ -339,6 +342,11 @@ namespace Rtx
                 noArithmetic.mProperties.mVulkan11.subgroupSupportedOperations
                     &= ~VkSubgroupFeatureFlags{ VK_SUBGROUP_FEATURE_ARITHMETIC_BIT };
                 EXPECT_EQ(noArithmetic.profile().mObstacle, "no arithmetic subgroup operations in compute shaders");
+
+                Card noQuads(&describeTuring);
+                noQuads.mProperties.mVulkan11.subgroupSupportedOperations
+                    &= ~VkSubgroupFeatureFlags{ VK_SUBGROUP_FEATURE_QUAD_BIT };
+                EXPECT_EQ(noQuads.profile().mObstacle, "") << "a card was refused for an operation no shader asks";
             }
             {
                 // Subgroups of eight to sixteen lanes, and of 32 a compute stage cannot ask for.
@@ -367,6 +375,22 @@ namespace Rtx
                 Card cramped(&describeTuring);
                 cramped.mProperties.mProperties2.properties.limits.maxPushConstantsSize = 128;
                 EXPECT_EQ(cramped.profile().mObstacle, "push constants of 128 bytes, under 256");
+            }
+            {
+                // Vulkan 1.4's own 256 lanes and 16384 bytes, under the sprites' kernels' 1024 and 28672: the
+                // invocations and the first side each bound a workgroup of one row.
+                Card narrow(&describeTuring);
+                narrow.mProperties.mProperties2.properties.limits.maxComputeWorkGroupInvocations = 256;
+                EXPECT_EQ(narrow.profile().mObstacle, "compute workgroups of 256 lanes, under 1024");
+                narrow.mProperties.mProperties2.properties.limits.maxComputeWorkGroupInvocations = 1024;
+                narrow.mProperties.mProperties2.properties.limits.maxComputeWorkGroupSize[0] = 1023;
+                EXPECT_EQ(narrow.profile().mObstacle, "compute workgroups of 1023 lanes, under 1024");
+                narrow.mProperties.mProperties2.properties.limits.maxComputeWorkGroupSize[0] = 1024;
+                narrow.mProperties.mProperties2.properties.limits.maxComputeSharedMemorySize = 16384;
+                EXPECT_EQ(
+                    narrow.profile().mObstacle, "16384 bytes of a compute workgroup's shared memory, under 28672");
+                narrow.mProperties.mProperties2.properties.limits.maxComputeSharedMemorySize = 28672;
+                EXPECT_EQ(narrow.profile().mObstacle, "");
             }
             {
                 // **The texture set's arrays**, two images for each of 65536 slots, 131072, and eight samplers,

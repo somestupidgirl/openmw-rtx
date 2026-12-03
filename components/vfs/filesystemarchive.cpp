@@ -1,5 +1,6 @@
 #include "filesystemarchive.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <utility>
 
@@ -7,13 +8,28 @@
 #include <components/files/constrainedfilestream.hpp>
 #include <components/files/conversion.hpp>
 #include <components/loadinglistener/loadinglistener.hpp>
+#include <components/misc/strings/algorithm.hpp>
 
 #include "pathutil.hpp"
 
 namespace VFS
 {
+    namespace
+    {
+        bool isIgnored(const std::filesystem::directory_entry& entry, const std::vector<std::string>& ignoredNames)
+        {
+            const std::string name = Files::pathToUnicodeString(entry.path().filename());
+            return std::ranges::any_of(ignoredNames, [&](std::string_view ignoredName) {
+                const bool directory = ignoredName.ends_with('/');
+                if (directory)
+                    ignoredName.remove_suffix(1);
+                return Misc::StringUtils::ciEqual(name, ignoredName) && entry.is_directory() == directory;
+            });
+        }
+    }
 
-    FileSystemArchive::FileSystemArchive(std::filesystem::path path, Loading::Listener* listener)
+    FileSystemArchive::FileSystemArchive(
+        std::filesystem::path path, const std::vector<std::string>& ignoredNames, Loading::Listener* listener)
         : mPath(std::move(path))
     {
         const auto str = mPath.u8string();
@@ -29,7 +45,12 @@ namespace VFS
         {
             const std::filesystem::directory_entry& entry = *it;
 
-            if (!entry.is_directory())
+            if (isIgnored(entry, ignoredNames))
+            {
+                Log(Debug::Verbose) << "Ignoring " << entry.path();
+                it.disable_recursion_pending();
+            }
+            else if (!entry.is_directory())
             {
                 const std::filesystem::path& filePath = entry.path();
                 const std::string proper = Files::pathToUnicodeString(filePath);
@@ -90,6 +111,14 @@ namespace VFS
     std::filesystem::file_time_type FileSystemArchiveFile::getLastModified() const
     {
         return std::filesystem::last_write_time(mPath);
+    }
+
+    Result<FileStat, std::error_code> FileSystemArchiveFile::getStat() const
+    {
+        const Result<Platform::FileStat, std::error_code> stat = Platform::statOf(mPath);
+        if (!stat.isOk())
+            return Err{ stat.error() };
+        return FileStat{ .mFile = stat.value() };
     }
 
     std::string FileSystemArchiveFile::getStem() const

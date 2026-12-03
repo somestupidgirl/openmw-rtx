@@ -25,9 +25,11 @@
 #include <components/rtx/frame/camera.hpp>
 #include <components/rtx/frame/frameoptions.hpp>
 #include <components/rtx/frame/reconstruction.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/frame/upscale.hpp>
 #include <components/rtx/image/texturedata.hpp>
 #include <components/rtx/renderer/channel.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/renderer.hpp>
 #include <components/rtx/renderer/slot.hpp>
 #include <components/rtx/scene/material.hpp>
@@ -136,7 +138,7 @@ namespace Rtx
         /// frame's trace is `check`'s to report, whose synchronization validation runs under every crossing.
         ///
         /// **A hundred rigged meshes and not one, because the count is what makes a table move.** A block is only
-        /// appended to, but a bind table, a rig's runs and the instance rows are remade by `growTo`, which doubles: a
+        /// appended to, but a bind table, a rig's runs and the instance rows are remade by `ensure`, which doubles: a
         /// hundred crosses several, each made again while a frame still reads the one it displaced, as a cell crossing
         /// does.
         TEST_F(RtxFramesTest, aCellArrivingWhileAFrameIsInFlightLeavesThatFrameItsOwnWorld)

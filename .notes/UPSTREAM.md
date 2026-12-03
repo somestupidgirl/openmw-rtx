@@ -72,7 +72,8 @@ conflict here resolves by keeping the seam:
 - `~Engine` joins the Lua worker first and drops the world before the script manager: a frame the ray tracer left on
   purpose left the worker in its update, and the cell reader marks gates through the script manager.
 - One step the histories must hear: a reference moved with its physics placed outright is a jump (`World::moveObject`,
-  `notifyJumped`), and the clock moved past the frame's step is a cut (`MWWorld::HourWatch`, once a frame where the
+  `notifyJumped`), and the clock moved a quarter of an hour past the frame's step is a cut (`MWWorld::HourWatch`, whose
+  `sStepPastHours` was approved 2026-12-02 for GitHub #87: a script passing a minute cut on every write; once a frame where the
   weather updates). A rest or a wait is a cut (`RenderingManager::notifyTimeJumped`) where `World::advanceTime` told it
   as a change of worldspace, and a teleport is one beside the weather's (`World::updateWeather`, `notifyCut`).
 - `OMW::Engine::go`'s loop paced by `Renderer::openFrame`, which holds the frame to the limit and answers the step the
@@ -83,8 +84,10 @@ conflict here resolves by keeping the seam:
   traversals or the incremental compile's per-frame limits it saved and restored.
 - `SceneUtil::LightSource`'s copy constructor copies the source radius and takes the copy's own controller out of its
   cloned callback chain.
-- `components/CMakeLists.txt` builds the platform's files for Windows and POSIX alone: upstream's
-  `components/platform/filestdio.cpp`, for any other system, stays in the tree unbuilt.
+- `components/CMakeLists.txt` builds the platform's files for Windows and POSIX alone, and upstream's
+  `components/platform/filestdio.cpp`, for any other system, is deleted: built by no target, it defined the `read`,
+  `seek` and `tell` that `file.hpp` declares no more, and no `readAt`. Cost: a conflict where upstream edits the
+  file, resolved by leaving it deleted.
 - The loading screen's preparation (`Rtx::ContentPreparation` in `Renderer::prepareContent`):
   `ESMTerrain::Storage::getLayerInfo` public and `Store<ESM::LandTexture>`'s `begin` and `end`
   (`MWRender::contentLayers`), the `PreparingContent` label in six languages, and a note above it
@@ -135,12 +138,43 @@ that touches `components/resource`, `bsa`, `files` or `platform/file*` resolves 
   arbiter's tick. An eviction keeps its value until the arbiter's tick destroys it (`BudgetedCache::destroyEvicted`), so an
   inserting thread, the frame's among them, destroys nothing; and `BudgetedObjectCache::update` stamps the cache in runs of
   256 entries, the lock let go between them. Approved with item 10 of the tree and content memory plan (2026-11-17).
+  The arbiter owns its sampler (`Resource::SystemSampler`), which `ResourceSystem`'s constructor hands the system's
+  two readings and ticks once before any thread is made; the arbiter's loop is the wait and the tick. Approved with
+  the renderer review's plan (2026-12-01).
+- `Nif::Reader::parse` reads no file whole for a hash before it parses it (`Files::getHash`), and `Reader::mHash`,
+  the reference it wrote the hash through, goes: every model was read twice for a value no code compares.
+  `NIFFile::mHash` stands as upstream declares it and is never written, so a NIF's `BulletShape::mFileHash` and its
+  root's `fileHash` are empty, which `bulletobjecttool` and `navmeshtool` log. The ray tracer marks a model's root
+  by its path instead (`Misc::OsgUserValues::sFilePath`). Cost: a conflict with an edit to those lines of `parse`.
+  Approved with the renderer review's plan (2026-12-01). `Resource::load` reads no COLLADA or OSG model whole for
+  the same hash either, nor sets `fileHash` on its root (approved 2026-12-01): the hash's one reader was upstream's
+  navmesh database, which the fork replaced with tiles keyed on their triangles. What carries the hash stays as
+  upstream declares it and carries nothing, `NIFFile::mHash`, `BulletShape::mFileHash`, the `fileHash` user value,
+  `Files::getHash` and the tests that set it, since upstream still fills it and every merge would bring it back.
+  Cost: a conflict with an edit to those two places of `load`.
+- `Platform::File::open` opens with `O_CLOEXEC`, an archive being held open for the session; `size` is one
+  `fstat`, where it sought to the end and back through a handle other threads read by position; and `read`,
+  `seek`, `tell` and `SeekType`, which nothing calls since an archive is read by position, are gone from the
+  header and from both systems' files. `NavMeshTilesCache::Item::mUseCount` is a plain integer, every count of
+  it being under the cache's lock. Cost: a conflict with an edit to those functions, and an upstream caller of
+  the three needs them back. Approved with the renderer review's plan (2026-12-01).
 - `CellPreloader::preload` skips a cell while the caches stand past their budget with everything in use, counted as
-  `CellPreloader Skipped`: a preload is a guess, and past the budget it holds memory the frame needs. `Scene::preloadTeleportDoorDestinations` stamps
-  a destination preloaded already (`CellPreloader::refreshPreloaded`, found with no load) and only then asks the same
-  (`CellPreloader::admitsPreload`) before `findCell` loads a door's destination, which a skipped preload had loaded all
-  the same, and where a refusal ahead of the stamp let a preloaded destination expire. Cost: a conflict with an edit to that loop. Approved with item 10 of the tree and content
-  memory plan (2026-11-17).
+  `CellPreloader Skipped`: a preload is a guess, and past the budget it holds memory the frame needs. `Scene::preloadTeleportDoorDestinations` asks the same
+  (`CellPreloader::admitsPreload`) only before `findCell` loads a door's destination, which a skipped preload had
+  loaded all the same; a destination found already goes on to `preloadCellWithSurroundings`, as upstream's loop
+  sends it, where `preload` stamps each of its nine and asks the budget for those not preloaded. Stamped alone, a
+  destination kept its place while its eight neighbours expired around it, so `CellPreloader::refreshPreloaded`
+  is gone and the stamp is `preload`'s own lines again. Cost: a conflict with an edit to that loop. Approved with
+  item 10 of the tree and content memory plan (2026-11-17), and the stamp with the renderer review's plan
+  (2026-12-01).
+- `CellPreloader` takes the renderer and its work item tells it each model it loaded, on the preload worker
+  (`MWRender::Renderer::notePreloaded`), a call a renderer that reads a model's textures as it draws it answers with
+  nothing: the ray tracer holds a frame until what the game stands for itself stands, and the textures of a cell's
+  objects were first known as the game inserted them, so a crossing into a cell of 170 such files held the
+  handheld's frame 90 to 220 ms. The game's own preloader loads those models a second ahead. Refused: the model list
+  handed back on the main thread, under which the fork's reader loaded each model a second time beside the worker.
+  Cost: a conflict with an edit to the work item's loop or to `CellPreloader`'s constructor and the line of
+  `Scene`'s that makes it. Approved 2026-12-02.
 - `CellPreloader::isTerrainLoaded` reads the delay the resource system was made with and last set
   (`ResourceSystem::getExpiryDelay`), where it read the scene manager's: a budgeted manager is made with none, so
   the terrain read as never loaded and every exterior crossing of a played session preloaded it again. Cost: a
@@ -162,6 +196,13 @@ that touches `components/resource`, `bsa`, `files` or `platform/file*` resolves 
   among a geometry's user objects is counted in the template's bytes (`Resource::DerivedBytes`, `geometryBytes`).
   Cost: some thirty lines in `scenemanager.{hpp,cpp}`, a conflict with an edit to `loadTemplate`'s end or to the bytes'
   walk. Approved with the renderer review's plan (2026-11-20).
+- `VFS::File::getStat` and `VFS::Manager::getStat` (`VFS::FileStat`, the user's yes, 2026-12-01): a file's size and
+  both its times through `Platform::statOf`, an archive entry's with its offset and its size in the archive, which a
+  content file's stamp is made of (`MWRender::VfsStamps`). By its archive's name and the time it was written alone, a
+  file replaced with that time kept answered the record of the file before it, and with the record its content key.
+  The virtual has a body, a file that states no more answering the time it was written alone, so upstream's other
+  files stand as they are. Cost: a conflict with an edit to `VFS::File`, `FileSystemArchiveFile`, `BsaArchiveFile` or
+  `VFS::Manager`'s accessors.
 - The navigator's tile cache under the caches' byte budget (`DetourNavigator::NavMeshTilesCache` a
   `Resource::BudgetedCache`, the budget handed down from `makeNavigator`), and `[Navigator] max nav mesh tiles cache
   size` gone with its default: a fixed 256 MiB, full on every tour, outside the budget every other cache yields to. Its

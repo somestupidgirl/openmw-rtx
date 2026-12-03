@@ -25,8 +25,9 @@
 #include <apps/components_tests/rtxvulkan/support/device/scenestander.hpp>
 #include <components/rtx/common/index.hpp>
 #include <components/rtx/frame/camera.hpp>
+#include <components/rtx/frame/exposurerule.hpp>
 #include <components/rtx/frame/frameoptions.hpp>
-#include <components/rtx/frame/reconstruction.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/image/texturedata.hpp>
 #include <components/rtx/renderer/guirenderer.hpp>
 #include <components/rtx/renderer/slot.hpp>
@@ -596,8 +597,8 @@ namespace Rtx
             const std::uint32_t heap = memory.getVideoHeap();
             const RadianceWidth radiance = mRenderer.getProfile().mRadianceWidth;
             const auto chainAt = [&](std::uint32_t width, std::uint32_t height) {
-                return PictureTracer::bytesAt(
-                    device, VkExtent2D{ width, height }, radiance, mProbe.getTracePasses().mMasks);
+                return PictureTracer::bytesAt(device,
+                    PictureTracer::shapeAt(VkExtent2D{ width, height }, radiance, mProbe.getTracePasses().mMasks));
             };
 
             device.waitIdle();
@@ -645,7 +646,7 @@ namespace Rtx
 
             const VkDeviceSize reserve = memory.getFrameReserve();
             const Testing::BudgetLimit limit(memory, VkDeviceSize{ 1 });
-            ASSERT_EQ(mProbe.getDevice().getContent().capUnder(memory), 0u) << "a budget of a byte leaves content room";
+            ASSERT_EQ(memory.contentCap(SlotLayout{}.mChunkBytes), 0u) << "a budget of a byte leaves content room";
             mRenderer.reservePicture(mProbe.getPictureRoom().width + 16, mProbe.getPictureRoom().height);
             EXPECT_GT(memory.getFrameReserve(), reserve)
                 << "the reserve did not move, so nothing was asked of the world";

@@ -17,11 +17,15 @@
 #include <apps/openmw/mwrender/rtx/mirrorknobs.hpp>
 #include <apps/rtxtool/instruments/jsontext.hpp>
 #include <components/rtx/common/mebibytes.hpp>
+#include <components/rtx/frame/exposurerule.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/mirror/cells/readermemory.hpp>
 #include <components/rtx/mirror/contentmemory.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/framespend.hpp>
 #include <components/rtx/renderer/framezone.hpp>
 #include <components/rtx/renderer/memoryreport.hpp>
+#include <components/rtx/renderer/scenestats.hpp>
 
 namespace RtxTool
 {
@@ -229,12 +233,12 @@ namespace RtxTool
             return std::format(
                 R"({{"frames": {}, "opsIssued": {}, "bytesUploaded": {}, "bytesCopied": {}, "belowWant": {}, )"
                 R"("standIns": {}, "meshesMissing": {}, "starvedTextures": {}, "starvedStructures": {}, )"
-                R"("slotsLive": {}, "slotsRetiring": {}, "bytesHeld": {}, "capBytesLeast": {}, "blocksRefused": {}, )"
-                R"("drainsAbandoned": {}, "drainWaitFrames": {}}})",
+                R"("slotsLive": {}, "slotsRetiring": {}, "bytesHeld": {}, "capBytesLeast": {}, )"
+                R"("bytesUnusedAtMost": {}, "blocksRefused": {}, "drainsAbandoned": {}, "drainWaitFrames": {}}})",
                 most.mFrames, most.mOpsIssued, most.mBytesUploaded, most.mBytesCopied, most.mBelowWant, most.mStandIns,
                 most.mMeshesMissing, most.mStarvedTextures, most.mStarvedStructures, most.mSlotsLive,
-                most.mSlotsRetiring, most.mBytesHeld, most.mCapBytesLeast, most.mBlocksRefused, most.mDrainsAbandoned,
-                most.mDrainWaitFrames);
+                most.mSlotsRetiring, most.mBytesHeld, most.mCapBytesLeast, most.mBytesUnusedAtMost, most.mBlocksRefused,
+                most.mDrainsAbandoned, most.mDrainWaitFrames);
         }
 
         std::string asJson(const Arrivals& arrivals)
@@ -484,13 +488,12 @@ namespace RtxTool
         return std::format(
             "  residency at most   ops {}   uploaded {:.1f} MiB   copied {:.1f} MiB   below want {}   "
             "stand-ins {}   meshes missing {}   starved {} textures {} meshes   slots {} live {} "
-            "retiring   held {:.1f} MiB under a cap of {:.1f} MiB at the least   blocks refused {}   drains given up "
-            "{}, "
-            "waiting on another scene {} frames\n",
+            "retiring   held {:.1f} MiB, {:.1f} of it in no slot, under a cap of {:.1f} MiB at the least   blocks "
+            "refused {}   drains given up {}, waiting on another scene {} frames\n",
             most.mOpsIssued, Rtx::mebibytes(most.mBytesUploaded), Rtx::mebibytes(most.mBytesCopied), most.mBelowWant,
             most.mStandIns, most.mMeshesMissing, most.mStarvedTextures, most.mStarvedStructures, most.mSlotsLive,
-            most.mSlotsRetiring, Rtx::mebibytes(most.mBytesHeld), Rtx::mebibytes(most.mCapBytesLeast),
-            most.mBlocksRefused, most.mDrainsAbandoned, most.mDrainWaitFrames);
+            most.mSlotsRetiring, Rtx::mebibytes(most.mBytesHeld), Rtx::mebibytes(most.mBytesUnusedAtMost),
+            Rtx::mebibytes(most.mCapBytesLeast), most.mBlocksRefused, most.mDrainsAbandoned, most.mDrainWaitFrames);
     }
 
     std::string describeTexelReads(const Rtx::TexelReads& reads)
@@ -524,20 +527,20 @@ namespace RtxTool
         const Rtx::Reconstruction& resolved = header.mReconstruction;
         out += std::format(
             "     {}x{} from {}x{}, upscale {}, filter {}, jitter {}, noise {}, level bias {:.3f}, "
-            "antilag {}, history {:g} s, history fix {}, dual motion {}, anti-firefly {}, lamp motion {}, shadow floor "
-            "{:.4f}, lamp candidates {}, indirect {}, bounce rays {}, relief {}, soft edge dither {}, water interleave "
-            "{}\n",
+            "antilag {}, history {:g} s, layer history {:g} s, history fix {}, dual motion {}, anti-firefly {}, lamp "
+            "motion {}, shadow floor {:.4f}, lamp candidates {}, indirect {}, bounce rays {}, relief {}, soft edge "
+            "dither {}, water interleave {}\n",
             header.mExtents.mOutputWidth, header.mExtents.mOutputHeight, header.mExtents.mRenderWidth,
             header.mExtents.mRenderHeight, Rtx::sUpscaleNames.name(resolved.mUpscale),
             Rtx::sLightFilterNames.name(resolved.mFilter), resolved.mJitter ? "on" : "off",
             Rtx::sNoiseSourceNames.name(resolved.mNoise), resolved.mLevelBias,
             resolved.mFilters.mAntilag ? "on" : "off", resolved.mFilters.mHistorySeconds,
-            resolved.mFilters.mHistoryFix ? "on" : "off", resolved.mFilters.mDualMotion ? "on" : "off",
-            resolved.mFilters.mAntiFirefly ? "on" : "off", resolved.mFilters.mLampMotion ? "on" : "off",
-            resolved.mSampling.mShadowFloor, resolved.mSampling.mLampCandidates,
-            resolved.mSampling.mIndirect ? "on" : "off", resolved.mSampling.mBounceRays,
-            resolved.mSampling.mRelief ? "on" : "off", resolved.mSoftEdgeDither ? "on" : "off",
-            resolved.mSampling.mWaterInterleave ? "on" : "off");
+            resolved.mFilters.mLayerHistorySeconds, resolved.mFilters.mHistoryFix ? "on" : "off",
+            resolved.mFilters.mDualMotion ? "on" : "off", resolved.mFilters.mAntiFirefly ? "on" : "off",
+            resolved.mFilters.mLampMotion ? "on" : "off", resolved.mSampling.mShadowFloor,
+            resolved.mSampling.mLampCandidates, resolved.mSampling.mIndirect ? "on" : "off",
+            resolved.mSampling.mBounceRays, resolved.mSampling.mRelief ? "on" : "off",
+            resolved.mSoftEdgeDither ? "on" : "off", resolved.mSampling.mWaterInterleave ? "on" : "off");
         out += std::format("     gamma {:.2f}, show {}, exposure {}, variants {}, hold {}\n", profile.mGamma,
             Rtx::sSurfaceViewNames.name(profile.mShow), describeExposure(profile.mExposure),
             profile.mSpecializeKernels ? "on" : "off",
@@ -671,12 +674,14 @@ namespace RtxTool
                     Rtx::sLightFilterNames.name(header.mReconstruction.mFilter), header.mReconstruction.mJitter)
              << std::format(
                     R"("noise": "{}", "levelBias": {}, "antilag": {}, "historySeconds": {}, )"
+                    R"("layerHistorySeconds": {}, )"
                     R"("historyFix": {}, "dualMotion": {}, "antiFirefly": {}, "lampMotion": {}, "shadowFloor": {}, )"
                     R"("lampCandidates": {}, )"
                     R"("indirect": {}, "bounceRays": {}, "relief": {}, "softEdgeDither": {}, "waterInterleave": {}, )",
                     Rtx::sNoiseSourceNames.name(header.mReconstruction.mNoise),
                     jsonNumber(header.mReconstruction.mLevelBias, 3), header.mReconstruction.mFilters.mAntilag,
                     jsonNumber(header.mReconstruction.mFilters.mHistorySeconds, 3),
+                    jsonNumber(header.mReconstruction.mFilters.mLayerHistorySeconds, 3),
                     header.mReconstruction.mFilters.mHistoryFix, header.mReconstruction.mFilters.mDualMotion,
                     header.mReconstruction.mFilters.mAntiFirefly, header.mReconstruction.mFilters.mLampMotion,
                     jsonNumber(header.mReconstruction.mSampling.mShadowFloor, 4),

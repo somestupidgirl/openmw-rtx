@@ -72,6 +72,8 @@
 #include <components/rtx/renderer/framespend.hpp>
 #include <components/rtx/renderer/memoryreport.hpp>
 #include <components/rtx/renderer/renderer.hpp>
+#include <components/rtx/renderer/rendereroptions.hpp>
+#include <components/rtx/renderer/scenestats.hpp>
 #include <components/rtx/renderer/sceneuploader.hpp>
 #include <components/rtx/renderer/shaderset.hpp>
 #include <components/rtx/renderer/verticalsync.hpp>
@@ -88,6 +90,7 @@
 #include "classmasks.hpp"
 #include "contentmodels.hpp"
 #include "headersources.hpp"
+#include "keptsources.hpp"
 #include "rtxsettings.hpp"
 #include "rtxsupport.hpp"
 #include "screenwait.hpp"
@@ -134,6 +137,7 @@ namespace MWRender
         , mContentStore(setup.mContentStore.has_value()
                   ? std::make_unique<ContentStore::Store>(*setup.mContentStore, Rtx::sContentStorePolicy)
                   : nullptr)
+        , mKeptSources(mContentStore != nullptr ? std::make_unique<KeptSources>(*mContentStore) : nullptr)
         , mDerivation(std::make_unique<Rtx::ImageDerivation>(
               mContentStore.get(), std::max<std::size_t>(1, Platform::Process::usableCpuCount() / 2)))
         , mModelDerivation(std::make_unique<Rtx::ModelDerivation>(
@@ -331,8 +335,7 @@ namespace MWRender
         // Held first, so a manager handed again is taken back from before it is handed the derivation, not after.
         mDerivesHeaders.reset();
         mDerivesModels.reset();
-        mHeaderSources = std::make_unique<HeaderSources>(*resources.getVFS(), *mDerivation,
-            mContentStore != nullptr ? std::optional(mContentStore->getDirectory() / "sources.index") : std::nullopt);
+        mHeaderSources = std::make_unique<HeaderSources>(*resources.getVFS(), *mDerivation, mKeptSources.get());
         mDerivesHeaders.reset(resources.getImageManager());
         resources.getImageManager()->setModelImages(Resource::ModelImages::Headers, mHeaderSources.get());
         mDerivesModels.reset(&scene);
@@ -437,6 +440,20 @@ namespace MWRender
         SkyReader::listAssets(*getResources().getVFS(), models, textures);
     }
 
+    void RtxRenderer::notePreloaded(const osg::Node& model) noexcept
+    {
+        // A model whose materials do not read is the frame's walk's to refuse, where the cell loads.
+        try
+        {
+            mMirror.getRing().getAhead().read(model);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Ray tracing read nothing ahead of the preloaded model \"" << model.getName()
+                                << "\": " << e.what();
+        }
+    }
+
     void RtxRenderer::windowResized(
         std::int32_t, std::int32_t, const std::int32_t width, const std::int32_t height) noexcept
     {
@@ -530,8 +547,9 @@ namespace MWRender
         assert(!mViews.isDrawing() && "drawViews inside drawViews");
 
         // A cell asks for its map tile as it loads, the frame before the one that first mirrors it; the
-        // tile waits as a deferred view rather than staying blank until the local map asks again.
-        if (!mViews.hasDeferred())
+        // tile waits as a deferred view rather than staying blank until the local map asks again. And a view not
+        // drawn is handed over where its scene holds room up.
+        if (!mViews.hasDeferred() && !mViews.holdsRoom())
             return 0.0;
 
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
@@ -551,7 +569,8 @@ namespace MWRender
         {
             mHands->flush();
             mRenderer->awaitBlocks();
-            mResidency->openFrame(*mRenderer, *mHands);
+            // No step: a stop holds the clock, and what a picture's readers stopped asking is not taken under it.
+            mResidency->openFrame(*mRenderer, *mHands, std::chrono::duration<double>::zero());
             mViews.draw(sWorldViewsPerFrame, getFrameStamp(), mMirror.getRing(), mPictureReleases);
             mMirror.release(mPictureReleases);
             mResidency->closeFrame(*mRenderer);
@@ -588,7 +607,10 @@ namespace MWRender
         // A failed present is a swapchain `renderFrame` rebuilds on the next frame, once the window's size
         // has settled. None where the window has no surface (`RtxWindow::hasDisplay`): the interface is
         // drawn into the frame all the same, which a screenshot, a frozen frame and a loading screen read.
-        if (mWindow.hasSurface())
+        // **Nor a world's frame traced with the eye lost**, which the eye metered and nobody sees: what stood on
+        // the screen stands a frame more, and the frame after is the place's first.
+        const bool shown = whose != PresentOf::World || std::exchange(mShown, true);
+        if (mWindow.hasSurface() && shown)
             mRenderer->presentFrame();
 
         // Summed and not assigned: a loading screen presents through `renderGui` as often as it
@@ -620,6 +642,27 @@ namespace MWRender
         mMirror.startPreparing(getResources(), std::move(models), std::move(layers),
             std::max<std::size_t>(1, Platform::Process::usableCpuCount() - 1));
 
+        // **Whatever leaves here stops the preparation first**, which a finished one has no more of to stop: the wait
+        // below rethrows what a kernel's compile threw, and the hands, which load models through the managers this
+        // renderer derives for, would run on while it takes its derivers back and goes.
+        class StopsPreparing
+        {
+        public:
+            explicit StopsPreparing(WorldMirror& mirror)
+                : mMirror(mirror)
+            {
+            }
+
+            StopsPreparing(const StopsPreparing&) = delete;
+            StopsPreparing& operator=(const StopsPreparing&) = delete;
+
+            ~StopsPreparing() { mMirror.abandonPreparing(); }
+
+        private:
+            WorldMirror& mMirror;
+        };
+        const StopsPreparing stopped(mMirror);
+
         // **A quit asked under either wait leaves both**: the preparation is stopped where it stands, what it
         // read kept, and the engine's loop ends before a frame; a trace on the way there waits for its own kernels.
         const auto quits = [] { return MWBase::Environment::get().getStateManager()->hasQuitRequest(); };
@@ -642,10 +685,7 @@ namespace MWRender
                     = [&](const std::chrono::milliseconds patience) { return mMirror.awaitPreparing(patience); },
                     .mQuits = quits });
         if (waited != ScreenWait::Done)
-        {
-            mMirror.abandonPreparing();
             return;
-        }
         mWalked.mSession.mLoading += mMirror.finishPreparing();
 
         // **And the store's own tail under the same screen** (`WorldMirror::awaitStored`): a quit asked here
@@ -660,7 +700,10 @@ namespace MWRender
         getResources().clearCache();
     }
 
-    void RtxRenderer::standWhole(const SceneFrame& frame, const WorldChanged& changed, Loading::Listener& listener)
+    // An exception here ends the process, which is what this function means.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
+    void RtxRenderer::standWhole(
+        const SceneFrame& frame, const WorldChanged& changed, Loading::Listener& listener) noexcept
     {
         expectEngineCall();
         const Crash::NoteScope noted("standing the world whole around where the cells changed");
@@ -670,18 +713,25 @@ namespace MWRender
         eye.setTrans(changed.mPosition);
         const osg::Matrixd view = osg::Matrixd::inverse(eye);
 
-        // What is left to stand, nought once whole: the cells, the demanded residents standing nothing, and for the
-        // whole reach a hand-over that did more than place. **A change that waits for what is near alone** asks
+        // What is left to stand, nought once whole: the cells, the residents of the tier held standing nothing, and for
+        // the whole reach a hand-over that did more than place. **A change that waits for what is near alone** asks
         // nothing of the hand-over: the distant geometry arriving behind it extends every one, which it would wait out.
         const bool near = mStandsAtChange == Rtx::HoldTier::Near;
         FrameReport report;
-        const auto missingOf
-            = [&] { return near ? report.mResidency.mMissingNear : report.mResidency.mMissingDemanded; };
+        const auto missingOf = [&] { return near ? report.mResidency.mMissingNear : report.mResidency.mMissingShown; };
+        // What the game's own rule still waits for after a covered frame, the tier held or not: a tour's hold says
+        // beside its length how much of it a player's crossing has (`Rtx::CrossingHold::mNearMs`).
+        std::uint32_t nearLeft = 0;
+        std::uint32_t nearCells = 0;
+        std::uint32_t covers = 0;
         const auto cover = [&] {
             advance(getFrameStamp().getSimulationTime());
             report = FrameReport{};
             coverFrame(frame, view, report);
+            ++covers;
             const std::uint32_t lacking = report.mCellsToShow + missingOf().total();
+            nearCells = near ? report.mCellsToShow : mMirror.getRing().getCellsToShow(Rtx::HoldTier::Near);
+            nearLeft = nearCells + report.mResidency.mMissingNear.total();
             if (lacking == 0 && (near || report.mUpload.mKind == Rtx::SceneUpload::Kind::Placed))
                 return 0u;
             return std::max(1u, lacking);
@@ -689,6 +739,10 @@ namespace MWRender
 
         // **A crossing whose band stands returns with no frame shown**, and a cut that stands at once with none either.
         std::uint32_t left = cover();
+        const Rtx::WorldLack lacked{ .mCellsToStand = report.mCellsToShow,
+            .mMissing = missingOf(),
+            .mArriving = !near && report.mUpload.mKind != Rtx::SceneUpload::Kind::Placed };
+        const Rtx::WorldLack nearLacked{ .mCellsToStand = nearCells, .mMissing = report.mResidency.mMissingNear };
         // An outdoor change's walk asks for its cells: with none asked there is nothing to show by the count, and the
         // world came in a cell a frame after the wait, as a change described from the room it left did.
         assert((frame.mWorld.mLocation != Location::Exterior || mMirror.getRing().asks())
@@ -696,6 +750,7 @@ namespace MWRender
         if (left == 0)
             return;
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        std::optional<double> nearStoodMs = nearLeft == 0 ? std::optional<double>(0.0) : std::nullopt;
 
         // **A wait that brings it no nearer ends**, said, rather than holding the game on a screen for good: what
         // stands short of whole then is the harness's finding to name.
@@ -712,23 +767,44 @@ namespace MWRender
                         const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + patience;
                         do
                         {
+                            const std::uint32_t before = left;
                             left = cover();
                             const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                            // Before the hold's end alone: what stands with the rest was held for the whole of it.
+                            if (left > 0 && nearLeft == 0 && !nearStoodMs.has_value())
+                                nearStoodMs = Rtx::since(began, now);
                             if (left < least)
                             {
                                 least = left;
                                 nearer = now;
                             }
                             gaveUp = left > 0 && now - nearer > sStandWholePatience;
+
+                            // **A cover frame that came no nearer waits for the reader's next cell**, and not by
+                            // walking again at once: back to back, the frame's thread spent a core beside the reader it
+                            // waited for, an eighth of the handheld's. No longer than the screen's own patience; and
+                            // where no cell is on its way, what is lacking is a texture's, which only a frame takes.
+                            if (left > 0 && left >= before && !gaveUp && now < until)
+                                mMirror.getRing().awaitFiledFor(
+                                    std::chrono::duration_cast<std::chrono::milliseconds>(until - now));
                         } while (left > 0 && !gaveUp && std::chrono::steady_clock::now() < until);
                         return Rtx::JobProgress::of(count - std::min(left, count), count, left == 0 || gaveUp);
                     },
                 .mQuits = [] { return MWBase::Environment::get().getStateManager()->hasQuitRequest(); } });
         if (changed.mChange == WorldChange::Crossing)
-            mHeldAtCrossingMs = Rtx::since(began, std::chrono::steady_clock::now());
+        {
+            const double heldMs = Rtx::since(began, std::chrono::steady_clock::now());
+            mHeldAtCrossing = Rtx::CrossingHold{
+                .mMs = heldMs,
+                .mNearMs = nearStoodMs.value_or(heldMs),
+                .mCovers = covers,
+                .mLacked = lacked,
+                .mNearLacked = nearLacked,
+            };
+        }
         if (gaveUp)
         {
-            const Rtx::MissingDemanded missing = missingOf();
+            const Rtx::MissingResidents missing = missingOf();
             Log(Debug::Warning) << std::format(
                 "Ray tracing showed the world with {} cells to show, {} textures standing nothing ({} asked, {} come "
                 "and waiting for room, {} files, {} bakes and {} composites not asked, {} made with no room) and {} "
@@ -750,7 +826,7 @@ namespace MWRender
             mHands->flush();
             mRenderer->awaitBlocks();
         }
-        mResidency->openFrame(*mRenderer, *mHands);
+        mResidency->openFrame(*mRenderer, *mHands, std::chrono::duration<double>(getLoopClock().getStep()));
         mWalked.mFound = mMirror.mirror(frame, view);
 
         mPhase.step(Phase::Placing, Phase::Walking);
@@ -761,6 +837,10 @@ namespace MWRender
             report.mCellsToStand = mMirror.getRing().getCellsToStand();
             report.mResidency = mResidency->getReport();
         }
+        // A covered frame draws no picture and hands a view over all the same where its scene holds room up: a wait
+        // for the world to stand whole is a wait for what a view's slot stands in the way of.
+        mViews.handOverHolding(getFrameStamp(), mPictureReleases);
+        mMirror.release(mPictureReleases);
 
         report.mCellsToShow = mMirror.getRing().getCellsToShow(mStandsAtChange);
 
@@ -920,14 +1000,14 @@ namespace MWRender
 
     void RtxRenderer::closeStretch()
     {
-        // How the stretch the cut ends ran, which a player's report reads beside where it went. **A cut with no
-        // frame since the last says nothing**: a rest is told as the clock's skip and again as the hour's jump, and a
-        // door into another worldspace as the change and again as the teleport, all before one frame.
+        // How the stretch the cut ends ran, which a player's report reads beside where it went. **A stretch that
+        // tells nothing of itself is not said** (`Summary::tellsOfItself`): a cut with no frame since the last, as a
+        // rest is told as the clock's skip and again as the hour's jump, and a run of cuts a few frames apart, whose
+        // lines filled a log with medians. Its frames are the session's all the same.
         const Rtx::FrameTimeHistogram::Summary stretch = mStretchTimes.summarise();
-        if (stretch.mFrames == 0)
-            return;
-        Log(Debug::Info) << "Frame times since the last cut: " << Rtx::describe(stretch);
         mStretchTimes.clear();
+        if (stretch.tellsOfItself())
+            Log(Debug::Info) << "Frame times since the last cut: " << Rtx::describe(stretch);
     }
 
     void RtxRenderer::notifyCut() noexcept
@@ -1026,7 +1106,7 @@ namespace MWRender
             mHands->flush();
             mRenderer->awaitBlocks();
         }
-        mResidency->openFrame(*mRenderer, *mHands);
+        mResidency->openFrame(*mRenderer, *mHands, std::chrono::duration<double>(getLoopClock().getStep()));
 
         if (!isWorldShown())
         {
@@ -1279,6 +1359,7 @@ namespace MWRender
 
         report.mFrame = mRenderer->getFrameCount();
         const Rtx::FrameTraced traced = mRenderer->renderFrame(request);
+        mShown = traced.mShown;
         report.mConstants = traced.mConstants;
         report.mAir = Rtx::AirClock{ .mSky = mSky.getClock(), .mCarried = traced.mCarried };
 
@@ -1286,7 +1367,7 @@ namespace MWRender
         report.mSpend.at(Rtx::Timing::Present) = mTimer.takePresent();
 
         report.mWalked = mWalked;
-        report.mHeldAtCrossingMs = std::exchange(mHeldAtCrossingMs, std::nullopt);
+        report.mHeldAtCrossing = std::exchange(mHeldAtCrossing, std::nullopt);
 
         // Every traced frame, whether or not the device has answered for one yet, and the first
         // too, which a save or a skipped menu traces: the run counts the frames it traced, and

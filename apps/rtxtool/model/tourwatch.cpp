@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <format>
 #include <optional>
@@ -12,8 +13,9 @@
 #include <vector>
 
 #include <components/misc/constants.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/framespend.hpp>
-#include <components/rtx/renderer/renderer.hpp>
+#include <components/rtx/renderer/worldlack.hpp>
 #include <components/rtx/scene/refusals.hpp>
 #include <components/rtx/scene/scenedesc.hpp>
 
@@ -48,7 +50,10 @@ namespace RtxTool
         mFrame = 0;
         mLastMs = 0.0;
         mLastActive.clear();
-        mCovered.clear();
+        mColumns.clear();
+        for (const osg::Vec2i& cell : stop.mActions.mCovers)
+            if (std::ranges::find(mColumns, cell.x(), &ColumnSeen::mColumn) == mColumns.end())
+                mColumns.push_back(ColumnSeen{ .mColumn = cell.x() });
         mSlow = 0;
         mMeasured = 0;
         mStandInFrames = 0;
@@ -73,25 +78,26 @@ namespace RtxTool
         met->mCount += count;
     }
 
-    void TourWatch::add(const FindingKind kind, const std::string_view detail, FindingPlaces& places, const double ms)
+    void TourWatch::add(
+        const FindingKind kind, const std::string_view detail, FindingPlaces& places, const FindingMet& met)
     {
-        if (mTable.takesPlace(kind, detail, ms))
-            mTable.add(kind, detail, places.read(mLeg, mFrame, mAir), FindingMet{ .mMs = ms });
+        if (mTable.takesPlace(kind, detail, met.mMs))
+            mTable.add(kind, detail, places.read(mLeg, mFrame, mAir), met);
         else
-            mTable.count(kind, detail, ms);
+            mTable.count(kind, detail, met.mMs);
     }
 
-    void TourWatch::addHitch(const ClosedSpan& span, const std::size_t loaded, FindingPlaces& places)
+    void TourWatch::addHitch(const HitchMet& hitch, FindingPlaces& places)
     {
-        const double frameMs = span.mSpend.at(Rtx::Timing::Frame);
-        describeHitchKey(mHitch, mLeg, span.mSpend);
+        const double frameMs = hitch.mSpan.mSpend.at(Rtx::Timing::Frame);
+        describeHitchKey(mHitch, mLeg, hitch.mSpan.mSpend);
         if (!mTable.takesPlace(FindingKind::Hitch, mHitch, frameMs))
         {
             mTable.count(FindingKind::Hitch, mHitch, frameMs);
             return;
         }
         mTable.add(FindingKind::Hitch, mHitch, places.read(mLeg, mFrame, mAir),
-            FindingMet{ .mMs = frameMs, .mNote = describeHitch(span, mLastMs, loaded) });
+            FindingMet{ .mMs = frameMs, .mNote = describeHitch(hitch) });
     }
 
     void TourWatch::frame(const WatchFrame& frame, FindingPlaces& places)
@@ -127,29 +133,33 @@ namespace RtxTool
                 loaded += std::ranges::binary_search(mLastActive, cell) ? 0 : 1;
         std::swap(mActive, mLastActive);
 
-        // Covered where the world stood whole while the player stood in the cell's column: the rows of a leg's band
-        // stand in the active grid together.
-        if (frame.mWhole && frame.mStandingColumn.has_value()
-            && std::ranges::find(mCovered, *frame.mStandingColumn) == mCovered.end())
-            mCovered.push_back(*frame.mStandingColumn);
+        // Covered where a frame lacked nothing of the world while the player stood in the cell's column: the rows of
+        // a leg's band stand in the active grid together.
+        if (frame.mStandingColumn.has_value())
+            if (const auto seen = std::ranges::find(mColumns, *frame.mStandingColumn, &ColumnSeen::mColumn);
+                seen != mColumns.end())
+                seen->take(frame.mLack);
 
         // **A pop is a cell that came in where it could be seen**, once the leg stood whole: the frames a cut opens
         // with are the wait's.
         if (mStoodWhole && frame.mCellsAdoptedInReach > 0)
             note(mPops, frame.mCellsAdoptedInReach, places);
-        mStoodWhole = mStoodWhole || frame.mWhole;
-        if (frame.mHeldAtCrossingMs.has_value())
+        mStoodWhole = mStoodWhole || frame.mLack.isWhole();
+        if (const std::optional<Rtx::CrossingHold>& hold = frame.mHeldAtCrossing)
         {
-            if (!mHeld.has_value() || *frame.mHeldAtCrossingMs > mHeld->mWorstMs)
+            if (!mHeld.has_value())
+                mHeld = Held{};
+            if (mHeld->mCount == 0 || hold->mMs > mHeld->mWorstHold.mMs)
             {
-                const Held before = mHeld.value_or(Held{});
-                mHeld = Held{ .mWorst = places.read(mLeg, mFrame, mAir),
-                    .mWorstMs = *frame.mHeldAtCrossingMs,
-                    .mTotalMs = before.mTotalMs,
-                    .mCount = before.mCount };
+                mHeld->mWorst = places.read(mLeg, mFrame, mAir);
+                mHeld->mWorstHold = *hold;
             }
-            mHeld->mTotalMs += *frame.mHeldAtCrossingMs;
+            if (hold->mNearMs > mHeld->mWorstNear.mNearMs)
+                mHeld->mWorstNear = *hold;
+            mHeld->mTotalMs += hold->mMs;
+            mHeld->mNearMs += hold->mNearMs;
             ++mHeld->mCount;
+            mHeld->mNearCount += hold->mNearMs > 0.0 ? 1 : 0;
         }
 
         const std::optional<ClosedSpan>& measured = frame.mMeasured;
@@ -157,13 +167,13 @@ namespace RtxTool
             return;
 
         ++mMeasured;
-        if (frame.mStandIns > 0)
+        if (const std::uint32_t standIns = frame.mLack.mMissing.textures(); standIns > 0)
         {
             if (mStandInFrames++ == 0)
                 mStandInFirst = places.read(mLeg, mFrame, mAir);
-            mStandInsMost = std::max(mStandInsMost, frame.mStandIns);
+            mStandInsMost = std::max(mStandInsMost, standIns);
         }
-        if (frame.mMeshesMissing > 0)
+        if (frame.mLack.mMissing.mMeshes > 0)
             note(mLateStands, 1, places);
         if (frame.mLevelSteps > 0)
             note(mLevelSteps, frame.mLevelSteps, places);
@@ -191,7 +201,13 @@ namespace RtxTool
             // **Whose it was, said**: `update` is the game's own work between two frames, and a frame the game made
             // cells active on is one it loaded them on.
             if (mLastMs > 0.0 && frameMs > sHitchRatio * mLastMs)
-                addHitch(seen, loaded, places);
+                addHitch(
+                    HitchMet{ .mSpan = seen,
+                        .mLastMs = mLastMs,
+                        .mLoaded = loaded,
+                        .mHeldMs = frame.mHeldAtCrossing.has_value() ? std::optional<double>(frame.mHeldAtCrossing->mMs)
+                                                                     : std::nullopt },
+                    places);
         }
         mLastMs = frameMs;
     }
@@ -222,8 +238,8 @@ namespace RtxTool
                                 mStandInFrames, mMeasured, mStandInsMost) });
         if (mBelowWantLongest > sBelowWantFramesMost && mBelowWantAt.has_value())
             mTable.add(FindingKind::BelowWant, mLeg, *mBelowWantAt,
-                FindingMet{ .mNote = std::format("a demanded texture below its want for {} measured frames on end",
-                                mBelowWantLongest) });
+                FindingMet{ .mNote
+                    = std::format("a shown texture below its want for {} measured frames on end", mBelowWantLongest) });
 
         if (mPops.has_value())
             mTable.add(FindingKind::Pop, mLeg, mPops->mFirst,
@@ -239,9 +255,16 @@ namespace RtxTool
                                 "{} textures raised a level in view over the measured frames", mLevelSteps->mCount) });
         if (mHeld.has_value())
             mTable.add(FindingKind::HeldAtCrossing, mLeg, mHeld->mWorst,
-                FindingMet{ .mMs = mHeld->mWorstMs,
-                    .mNote = std::format(
-                        "{} crossings held for their band, {:.0f} ms in all", mHeld->mCount, mHeld->mTotalMs) });
+                FindingMet{ .mMs = mHeld->mWorstHold.mMs,
+                    .mNote
+                    = std::format("{} crossings held for their band, {:.0f} ms in all; the longest lacked {} over "
+                                  "{} covered frames; {} of them {:.0f} ms for what is near{}",
+                        mHeld->mCount, mHeld->mTotalMs, describeUnstood(mHeld->mWorstHold.mLacked),
+                        mHeld->mWorstHold.mCovers, mHeld->mNearCount, mHeld->mNearMs,
+                        mHeld->mNearCount == 0
+                            ? std::string()
+                            : std::format(", the longest {:.1f} ms for {}", mHeld->mWorstNear.mNearMs,
+                                  describeUnstood(mHeld->mWorstNear.mNearLacked))) });
 
         if (!mPaced && mSlow > 0 && mSlowWorst.has_value())
         {
@@ -251,10 +274,41 @@ namespace RtxTool
         }
 
         for (const osg::Vec2i& cell : stop.mActions.mCovers)
-            if (std::ranges::find(mCovered, cell.x()) == mCovered.end())
+        {
+            const auto seen = std::ranges::find(mColumns, cell.x(), &ColumnSeen::mColumn);
+            assert(seen != mColumns.end() && "a cell the leg covers whose column the leg did not begin with");
+            if (seen->mCoveringFrames == 0)
                 add(FindingKind::Outrun,
                     std::format("cell {},{} never stood whole while the player was in its column", cell.x(), cell.y()),
-                    places);
+                    places, FindingMet{ .mNote = seen->describe() });
+        }
+    }
+
+    void TourWatch::ColumnSeen::take(const Rtx::WorldLack& lack)
+    {
+        ++mFrames;
+        mArrivalFrames += lack.mArriving ? 1u : 0u;
+        if (lack.lacksNothing())
+        {
+            ++mCoveringFrames;
+            return;
+        }
+        mCellFrames += lack.mCellsToStand > 0 ? 1u : 0u;
+        mMissingFrames += lack.mMissing.total() > 0 ? 1u : 0u;
+        mMost = most(mMost, lack);
+    }
+
+    std::string TourWatch::ColumnSeen::describe() const
+    {
+        if (mFrames == 0)
+            return "no frame stood in its column";
+        // What arrived is counted by its frames, and is nothing a frame lacked.
+        Rtx::WorldLack lacked = mMost;
+        lacked.mArriving = false;
+        return std::format(
+            "{} frames in its column, each lacking something: cells on {}, content on {}, and content "
+            "arriving on {}; at the most {}",
+            mFrames, mCellFrames, mMissingFrames, mArrivalFrames, describeUnstood(lacked));
     }
 
     void TourWatch::failLeg(const Stop& stop, const std::string_view why, FindingPlaces& places)

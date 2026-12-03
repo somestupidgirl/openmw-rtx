@@ -14,18 +14,22 @@
 #include <components/rtx/common/slots.hpp>
 #include <components/rtx/frame/frameextents.hpp>
 #include <components/rtx/frame/reconstruction.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/frame/upscale.hpp>
 #include <components/rtx/image/texturedata.hpp>
 #include <components/rtx/scene/refusal.hpp>
 
 #include "framedescriber.hpp"
+#include "framereport.hpp"
 #include "framesinflight.hpp"
 #include "guirenderer.hpp"
 #include "memoryreport.hpp"
 #include "nulldevice.hpp"
 #include "picturerenderer.hpp"
 #include "renderer.hpp"
+#include "rendereroptions.hpp"
 #include "sceneholder.hpp"
+#include "scenestats.hpp"
 #include "slot.hpp"
 #include "verticalsync.hpp"
 
@@ -51,9 +55,9 @@ namespace Rtx
         {
             return mDevice.priceStructure(shape);
         }
-        bool standsStructures() const override { return mDevice.standsStructures(); }
         ContentBudget openFrame(DeviceEvents& events) override { return mDevice.openFrame(events); }
         DeviceEpoch handOver(SceneSlot slot, const SceneDesc& scene, std::span<const ResidencyOp> ops) override;
+        DeviceEpoch retireEpoch() const override { return mDevice.retireEpoch(); }
         void acquireBlock(BlockIndex block, ArenaIndex arena, std::uint64_t bytes) override
         {
             mDevice.acquireBlock(block, arena, bytes);
@@ -106,16 +110,17 @@ namespace Rtx
         std::vector<CopyRate> measureCopies() override { return {}; }
         std::optional<std::uint64_t> getSystemHeld() const override { return std::nullopt; }
         void setSystemBound(std::optional<std::uint64_t>) override {}
-        const SceneStats& getSceneStats() const override { return mStats; }
+        SceneStats getSceneStats() const override { return mStats; }
         void readPixels(std::vector<std::uint8_t>& pixels) override;
         void readDeepPixels(std::vector<std::uint16_t>& samples) override;
         std::optional<NotFiniteFrame> takeNotFiniteFrame() override { return std::nullopt; }
 
     private:
-        /// **What residency's operations land on**: a device of no card whose cap is past any content, which asserts
-        /// what a card would corrupt (`NullDevice`).
+        /// **What residency's operations land on**: a device of no card, which asserts what a card would corrupt
+        /// (`NullDevice`). Its cap is the budget the run names (`RunProfile::mMemoryBudget`), so a plan is lowered
+        /// under it as under a card's, and past any content where the run names none.
         static constexpr std::uint64_t sCapBytes = std::uint64_t{ 1 } << 40;
-        NullDevice mDevice{ sCapBytes };
+        NullDevice mDevice;
 
         /// What a frame is described with, as a device's renderer describes it: the core's, which needs no API.
         FrameDescriber mDescriber;

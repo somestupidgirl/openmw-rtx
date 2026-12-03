@@ -117,14 +117,9 @@ namespace Rtx::Shaders
     /// room stays dark.
     const float EXPOSURE_MAX = 20.8f;
 
-    /// Where the eye starts once it has no past: a bright day's exposure, which the eye then
-    /// opens from toward what the frame measures.
-    ///
-    /// **Dark to normal, and never bright to normal.** A load or a cut resets the eye on the first
-    /// frame of a world that arrives over the frames after it, and taken outright, that frame's
-    /// measurement exposed for a world half there: the picture stood bright and closed over
-    /// `EXPOSURE_FALL_SECONDS`. Started at a day, an exterior in daylight starts where it settles
-    /// and an interior opens from the dark, as an eye does coming in from outside.
+    /// A bright day's exposure: what a frame is shown at before any was metered, and where an eye with no
+    /// past stands on a frame with nothing lit to meter. A frame with no past that meters anything is shown at
+    /// what it meters (`Rtx::MeasuredExposure`).
     ///
     /// **A day is the key lifted by the day's gain**, so the meter settles at
     /// `(1 / DAYLIGHT_GAIN)^EXPOSURE_ADAPTATION * 2^EXPOSURE_LIT_STOPS`, `10^-0.75 * 2^-0.5`, written
@@ -136,8 +131,8 @@ namespace Rtx::Shaders
     ///
     /// **The eye is not symmetric, so neither is this.** Adapting to darkness is the slow half and
     /// adapting to light the fast one. Held to a second and a half rather than the real figure,
-    /// because a cave that stayed black for a minute is a renderer nobody can play; stepping out of
-    /// a door still dazzles and stepping into one still takes a moment to resolve.
+    /// because a cave that stayed black for a minute is a renderer nobody can play; walking out from
+    /// under a roof still dazzles and walking in under one still takes a moment to resolve.
     ///
     /// Set by eye. What is not by eye is the shape: a gap closed at `1 - exp(-dt / tau)` closes by
     /// the same fraction per second whatever the frame rate.
@@ -548,10 +543,11 @@ namespace Rtx::Shaders
     /// it is short, and a room is where this term does its visible work.
     const float AMBIENT_EXTERIOR_RATE = 0.5f;
 
-    /// How far a ray carries fog before whatever is behind it stops mattering.
+    /// How far from the eye the fog's volume holds the air, its sun and its lamps.
     ///
-    /// Four hundred metres. Past this the transmittance of even the thinnest weather is a rounding
-    /// error, and a ray that hit nothing has to stop somewhere.
+    /// Four hundred metres. The weather's air does not end here: past it a ray is charged in the closed form
+    /// a leg is (`fogAlong`), since clear weather over a world built ten cells out still lets through two
+    /// thirds of what stands this far.
     const float FOG_REACH = 30000.0f;
 
     /// The height over the fog's base at which its density falls to `1/e`, in world units.
@@ -920,19 +916,6 @@ namespace Rtx::Shaders
     /// divide by less, which puts the peak straight back.
     const float WATER_CAUSTIC_STRENGTH = 0.4f;
 
-    /// How fast the pattern fades past the focus, as a power of the depth.
-    ///
-    /// **A half is what the sea was measured at.** Snyder and Dera's law is that the amplitude of the
-    /// fluctuation and its dominant frequency both fall as the inverse square root of the depth, and
-    /// that is what a measurement of the ocean says. One is twice that exponent, so the pattern is gone
-    /// by twenty metres where the water still has light in it — chosen for the look and not found in
-    /// the sea, which is worth saying out loud beside a file full of numbers that were.
-    ///
-    /// **Blending toward one rather than scaling is what keeps the light wherever this is set**, so the
-    /// exponent is free to be turned and the mean does not follow it. Measured at two, six and twenty
-    /// metres: 0.213, 0.064 and 0.014 of contrast, where a half leaves the deep end four times bolder.
-    const float WATER_CAUSTIC_FADE = 1.0f;
-
     /// How far toward its own fold the pattern is run at the focus, as a share of the way there.
     ///
     /// **Past one, which is past where a lens has one answer.** At one the determinant first reaches
@@ -1075,11 +1058,17 @@ namespace Rtx::Shaders
     /// curvature has taken over from its slant.
     const float MEDIUM_GRAZE_LIMIT = 4.0f;
 
-    /// The longest history the glossy and the pane filters keep, in frames: their running means'
-    /// (`runningmean.glsl`), which the bounce's accumulator, kept in seconds (`ACCUMULATE_SECONDS`), is
-    /// not. Thirty-two, half a second at sixty frames; the longest history any filter keeps, which a
-    /// picture warms up over four times (`RtxTool::sHistoryFrames`).
+    /// The most frames the glossy and the pane filters' histories keep, their running means'
+    /// (`runningmean.glsl`): the longest history any filter keeps, which a picture warms up over four times
+    /// (`RtxTool::sHistoryFrames`).
     const float ACCUMULATE_FRAMES = 32.0f;
+
+    /// The longest history the glossy and the pane filters keep, **in seconds, and at most
+    /// `ACCUMULATE_FRAMES`**, as the bounce's is kept in seconds (`ACCUMULATE_SECONDS`): thirty-two frames at
+    /// sixty a second, which was their length at any rate, so nothing moves at sixty or faster and a slow
+    /// frame's trail is bounded (`docs/architecture.md`, "The glossy and the pane histories span half a second
+    /// and at most 32 frames").
+    const float LAYER_HISTORY_SECONDS = 32.0f / 60.0f;
 
     /// The longest history the accumulator keeps of the bounce, **in seconds and not in frames**, as NVIDIA's
     /// denoisers keep theirs (NRD's `GetMaxAccumulatedFrameNum`, "always accumulate in seconds"): a history of

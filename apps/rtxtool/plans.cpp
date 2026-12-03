@@ -25,6 +25,7 @@
 #include <components/debug/debugging.hpp>
 #include <components/files/conversion.hpp>
 #include <components/misc/constants.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/frame/upscale.hpp>
 #include <components/settings/values.hpp>
 
@@ -301,9 +302,9 @@ namespace RtxTool
             stop.mSchedule.mAccumulate = accumulate;
 
             const auto file = [&](const std::string_view suffix, const PictureRule rule) {
-                plan.mPictures.push_back(
-                    WrittenPicture{ .mFile = stop.mName + std::string(suffix) + ".png", .mRule = rule });
-                return plan.mOut / plan.mPictures.back().mFile;
+                plan.mPictures.push_back(ShotPlan::Asked{ .mStop = stop.mName,
+                    .mPicture = WrittenPicture{ .mFile = stop.mName + std::string(suffix) + ".png", .mRule = rule } });
+                return plan.mOut / plan.mPictures.back().mPicture.mFile;
             };
 
             stop.mActions.mCapture = Actions::Capture{ .mFile = file("", frameRule) };
@@ -316,6 +317,17 @@ namespace RtxTool
         plan.mRun = sessionFor(command, std::move(framed), std::move(stops));
         hashInto(plan.mRun.mRequest, plan.mOut, command.mLine.mAgainst);
         return plan;
+    }
+
+    std::vector<WrittenPicture> picturesStood(
+        const std::span<const ShotPlan::Asked> asked, const std::span<const std::string> passedOver)
+    {
+        std::vector<WrittenPicture> stood;
+        stood.reserve(asked.size());
+        for (const ShotPlan::Asked& picture : asked)
+            if (std::ranges::find(passedOver, picture.mStop) == passedOver.end())
+                stood.push_back(picture.mPicture);
+        return stood;
     }
 
     HostedRun planBench(const Command& command, Framed framed)
@@ -437,6 +449,12 @@ namespace RtxTool
                     pacing.mNamedRooms.push_back(view.mStand.mCell.getSpelling());
 
         framed.mSetup.mHeadless = !command.mLine.mBench.mWindow;
+        // **Unsettled, as the game streams**: a stated step settles a run, whose every hand-over then pours all it
+        // has into one frame and waits for each texel and block asked (`MWRender::RunSetup::mSettled`). A tour
+        // states its step for its pace alone, and no other run compares its frames: settled, a hand-over stood 59
+        // to 186 ms on the handheld's dense legs, where the game's shares hold one to 18 to 31
+        // (`docs/research/2026-12-02-a-tour-flown-settled.md`).
+        framed.mSetup.mSettled = false;
         // **The game's own expiry**, as a tour's memory is a figure it reports, and no other run compares its frames.
         framed.mSetup.mSteppedExpiry = MWRender::SteppedExpiry::AsTheGame;
         // The rate the step was made from and not one over the step, which rounds to 59.9999962.

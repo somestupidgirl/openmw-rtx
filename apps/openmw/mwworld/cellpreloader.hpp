@@ -30,6 +30,7 @@ namespace Terrain
 namespace MWRender
 {
     class LandManager;
+    class Renderer;
 }
 
 namespace Loading
@@ -45,8 +46,10 @@ namespace MWWorld
     class CellPreloader
     {
     public:
+        /// @param renderer told each model a cell's preload loaded, on the preload worker
+        ///        (`MWRender::Renderer::notePreloaded`).
         CellPreloader(Resource::ResourceSystem* resourceSystem, Resource::BulletShapeManager* bulletShapeManager,
-            Terrain::World* terrain, MWRender::LandManager* landManager);
+            Terrain::World* terrain, MWRender::LandManager* landManager, MWRender::Renderer* renderer);
         ~CellPreloader();
         CellPreloader(const CellPreloader&) = delete;
         CellPreloader& operator=(const CellPreloader&) = delete;
@@ -80,12 +83,10 @@ namespace MWWorld
 
         /// Whether a preload may be made now: the caches stand within their budget, everything past it being in use.
         /// A preload is a guess, dropped where they do not and asked again on a later frame; a refusal is counted as
-        /// skipped. Asked before a door's destination is loaded to be preloaded, which loads its references for good,
-        /// and after `refreshPreloaded`, so a destination already preloaded keeps its place whatever the budget says.
+        /// skipped. Asked by `preload` of a cell not preloaded yet, one preloaded already keeping its place whatever
+        /// the budget says, and before a door's destination is found to be preloaded, which loads its references
+        /// for good.
         bool admitsPreload();
-
-        /// Stamps `cell` as wanted at `timestamp` where it is preloaded already, and says whether it was.
-        bool refreshPreloaded(const CellStore& cell, double timestamp);
 
         void setWorkQueue(std::shared_ptr<SceneUtil::WorkQueue> workQueue);
 
@@ -105,6 +106,7 @@ namespace MWWorld
         Resource::BulletShapeManager* mBulletShapeManager;
         Terrain::World* mTerrain;
         MWRender::LandManager* mLandManager;
+        MWRender::Renderer* mRenderer;
         std::shared_ptr<SceneUtil::WorkQueue> mWorkQueue;
         double mExpiryDelay;
         std::size_t mMinCacheSize = 0;

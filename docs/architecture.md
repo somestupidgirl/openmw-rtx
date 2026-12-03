@@ -129,11 +129,27 @@ What the game reads from files (`components/resource`), changed for the handheld
   the system states it.
 - **The heap's free memory is the caches' room, and an evicted value dies off the lock and off the frame**
   (`CacheBudget::derive`, `Platform::heapHeld`): what the heap took and holds free is the process's own to take again,
-  read with the system's once a second through glibc's `malloc_info`, the one report every glibc writes, since
+  read twice a minute through glibc's `malloc_info`, the one report every glibc writes, since
   `mallinfo` wraps past 2 GiB and the release builds' glibc has no `mallinfo2`; on Windows nothing, whose one
   figure, `HeapSummary`, walks the heap under its lock, 1.2 s a second on a 2.5 GiB heap. The worker that derives the budget
   destroys what was evicted, where upstream had put its own expiry. Refused: a trim on a timer, which walks every
   arena to give back what should never have entered one.
+- **Between two reads of the heap its free memory is carried by the caches' own flows** (`Resource::SystemSampler`,
+  `CacheBudget::takeFlows`), by the user's decision: it rises by what the caches destroyed, less what the system's
+  figure rose by, and falls by what they took in. What an eviction frees into the arenas is in no other term, so
+  under a heap figure half a minute old the budget fell by every eviction and the next tick evicted for it again.
+  Refused: the heap read every second, 11 ms a read on the handheld's Repack heap with every allocating thread
+  waiting; the figure as it was, which no read corrects for half a minute.
+- **A read of the system's memory that failed is not a system that states none** (`Platform::MemoryUnread`): the last
+  figure stands, where the caches and every budget beside them stood unbounded until the next read.
+- **No insertion waits on an eviction's destructors** (`CacheBudget`): one lock is held by the thread that looks for
+  room, which an insertion only tries, and another, shared, by a look and by the destruction of what was evicted.
+  A look asks each cache once and again only the one it evicted from, and a cache of nothing but held entries once
+  a tick. Refused: one mutex over the look, the eviction and the destruction, which a miss on the frame's thread
+  waited out.
+- **What a hand gives back is dropped by that hand** (`BudgetedObjectCache::removeFromObjectCache`): the texels are
+  free when it trims the heap after them. Refused: the removal kept for the arbiter's tick, as an eviction is,
+  which stood a second in no budget; no remover is the frame's thread.
 - **A cgroup's pages of files are room, active and inactive both, under the lower of `memory.high` and `memory.max`**,
   as the kernel's `MemAvailable` counts both lists the system's to give, and past `memory.high` the kernel reclaims
   before it throttles ([cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)). Refused: `inactive_file`
@@ -176,18 +192,59 @@ What the game reads from files (`components/resource`), changed for the handheld
 - **A file whose stamp stands is a header with no read of it** (`Rtx::SourceIndex`, `MWRender::HeaderSources`): every
   source texture's shape and derivation are kept by its path and its stamp in one file beside the store, so a session
   whose files stood as they were reads none of them to load a model, as Git's index answers a file whose stat stands.
-  A record of a file no older than the index's own write is not trusted, as Git treats a racily clean entry
-  ([racy-git](https://git-scm.com/docs/racy-git)), and a file is stamped before it is read. Refused: the records in
-  the preparation's manifest, which the preparation writes whole while the loaders file as they read; a key of the
-  file's bytes, which reads them.
+  A file is stamped before it is read, and a record is filed only of a file last written two seconds before its
+  stamping, FAT's tick and the coarsest a content folder's file system keeps (`SourceIndex::isSettled`): a write
+  that follows the stamp inside one tick leaves the times as they were, Git's racily clean entry
+  ([racy-git](https://git-scm.com/docs/racy-git)). Refused: Git's own test, the file's time against the index's,
+  which an index written half a minute or a session after the stamp passes for every such file, and which a record
+  carried into the next index passed for good; the records in the preparation's manifest, which the preparation
+  lays whole while the loaders file as they read; a key of the file's bytes, which reads them.
+- **A stamp is a file's size and both its times**, by the user's decision (2026-12-01), as Git compares a path's
+  times and size and ccache trusts a file by its times, the change time among them
+  ([racy-git](https://git-scm.com/docs/racy-git), [ccache](https://ccache.dev/manual/latest.html#config_sloppiness)):
+  a copy or an extraction restores a modification time and cannot restore a change time. Refused: the size beside
+  the modification time alone, which block files of one side and format share. It costs one virtual in upstream's
+  `VFS::File`.
+- **Texels read through a header are held to it where they are read**: one check at the one boundary, as
+  `openImage` refuses the manager's warning image. Refused: asserts past the read, on data the world supplies.
+- **A chain holds sixteen levels at the most, a side of 32768** (`sChainLevelsMost`), and an image of a longer side
+  is refused where it is described. Refused: `TEXTURE_SIDE_MOST` as the bound of what is described, which refuses a
+  32768 file that stands today from its second level; a table sized to a header's word, which a crafted one sets.
+- **A lease gives its place back** (`LeasedPool`), Core Guidelines R.1 and E.6. Refused: a take and a give around
+  the work, which a throw between them left counted for good.
+- **Refused in the loading, each looked at and left**: the preparation's loop on `Misc::Monitor::serve`, whose
+  dispatcher answers a hand one of five things in one call that also assigns the job, a question and a take that
+  split would be asked twice; `Misc::ByteBuffer` for the laid texels, whose zero fill is some ten milliseconds of a
+  4096 map's make and makes a missed texel black in every run; the deriver inside `loadTemplate`'s `try`, since
+  with the lease what `derive` still throws is an allocation's failure, thrown outside the `try` three lines above
+  as well.
+- **The source index and the manifest are one mechanism, and written as the session goes** (`Rtx::StampedRecords`,
+  `RecordFile`, `RecordWrites`): a key's records by stamp, four a key, each aged out thirty days after a run last
+  named it, in a file with its kind, its signature and a digest of the whole. A file is laid by the thread that
+  filed into it once half a minute passed since the last, and written whole on the store's thread after every entry
+  handed before it; a walk is filed in the manifest as its last chain ends. Only a filing starts a write: a day's
+  first run names every record, and a file of all of them every half minute of a walk through a known world is
+  megabytes written for nothing a kill would lose. Refused: a write at the owner's end alone, which a crash, a kill
+  or a quit under the loading screen never reached; a journal appended a record at a time, a second format and a
+  compaction for a file that is megabytes a half minute while a first preparation runs and nothing after.
 - **Residency plans every texture, and the device stands what it is told** (`Rtx::Residency`, `ResidencyDevice`),
   by the user's decision: a texture's level follows its want, its tier and the arena's cap, the least protected and the
   most bytes lowered first, each to a floor of 64 texels a side, as Unreal's streamer takes a level off the textures
   it needs least. The backend chooses nothing: it stands an image in the slot it is handed. A lowering copies the
-  shared levels on the device, a raise asks the feed for the finer levels alone, and what stood stays until the
-  operation rides. Refused: the backend choosing levels as its pools allowed, which allocated before it freed and
+  shared levels on the device, a raise asks the feed for every level from the one it rises to, as an arrival does, by
+  the user's decision, and what stood stays until the operation rides: one route through the feed, the pool and the
+  device. Refused: the backend choosing levels as its pools allowed, which allocated before it freed and
   refused a bake or a composite for good at a full pool, and whose waits, moves and rest each held a part of one
-  answer (the renderer's review, `.notes/review-rtx-renderer.md` at `a66d42e374`).
+  answer (the renderer's review, `.notes/review-rtx-renderer.md` at `a66d42e374`); a raise of the finer levels alone
+  with the shared ones copied on the device, an operation of two sources for a quarter of a raise's bytes at the
+  most.
+- **A raise and a lowering are held apart by two watermarks** (`Rtx::ResidencyPlan`), by the user's decision: the
+  plan that fits the cap says what must come down, the same lowerings continued a chunk under it say what may rise,
+  and a texture that stands stays between the two, as the kernel wakes its reclaim under a zone's low watermark and
+  stops it above the high one ([Physical memory](https://docs.kernel.org/mm/physical_memory.html)). Only the rows the
+  continuation reaches are held, the least protected. Refused: no raise while the plan stands within a chunk of the
+  cap, which is every plan a lowering made, so the nearest texture waited behind the farthest; the demanded tiers
+  from `Near` up let past that veto, which leaves the nearest content no hysteresis at all.
 - **A texture slot is room the content never reaches, and not a budget** (`TEXTURE_SLOTS`), by the user's decision:
   memory is residency's, and a slot is two descriptors, so the array holds seven times the most a Repack-sized land
   under a PBR pack names at thirty cells (`research/2026-11-24-texture-slots-by-reach.md`), laid out so no binding's
@@ -211,13 +268,22 @@ What the game reads from files (`components/resource`), changed for the handheld
   Asks follow the hold chain, placement → material → texture (`MaterialTable::ask`): the walk's placements ask the
   finest, the ring's cells ask by distance in bands that double from a cell's size, one band nearer than their own
   (`CellPlacer::askByDistance`), and a holder that reads a texture itself asks level 0 (`ReadingHold`). A want that
-  rises is taken at once, one that falls once it has stood `Residency::sWantHoldHandOvers` hand-overs, so a step back
-  and forth lowers nothing. Refused: a scan of the placements each frame, which the frame rule
-  forbids, and a feedback pass, which measures what a derived bound already states.
+  rises is taken at once, one that falls once it has stood half a second of the host's time
+  (`Residency::sWantHold`), by the user's decision, so a step back and forth lowers nothing: as `Rtx::HistoryLength`
+  sizes a history from seconds after NRD's "maxAccumulatedFrameNum = accumulationPeriodInSeconds * FPS"
+  ([NRD](https://github.com/NVIDIA-RTX/NRD/blob/master/README.md)). Refused: a scan of the placements each frame,
+  which the frame rule forbids; a feedback pass, which measures what a derived bound already states; thirty
+  hand-overs of the row's scene, half a second only at sixty frames a second and spent in milliseconds under a
+  loading screen's cover frames; a count of frames, a second at thirty.
 - **A store kind is a number its folders keep, apart from a pass's place among the passes**
-  (`Rtx::sStoreKinds`): a retired kind's version is nought, and the store's start after the versions moved removes
-  every entry of a version no owner makes, by its trailer, once (`ContentStore::Policy::mVersions`). Refused: kinds
-  numbered by the passes' order, which moved every made chain to another kind when a pass before it went.
+  (`Rtx::sStoreKinds`): a retired kind's version is nought, and the first start of a build the store has not met
+  removes every entry of a version none of the builds kept makes, by its trailer, once
+  (`ContentStore::Policy::mVersions`). Refused: kinds numbered by the passes' order, which moved every made chain to
+  another kind when a pass before it went.
+- **The store keeps the entries of the last two builds' versions** (`ContentStore::Policy::mGenerationsKept`), by the
+  user's decision: the key holds the version already, so two builds' entries are right side by side, and an A/B of
+  two trees sweeps nothing. Refused: one table of versions, under which each build deletes the other's at every
+  switch; a sweep by age, which needs a use recorded at every read, as ccache rewrites a hit's time.
 - **A made chain is handed over in a buffer of a bounded pool, read a segment at a time** (`Rtx::BufferPool`,
   `ContentPreprocessor::chain` into a pool): the store's entry is opened, its form's byte read, and its levels read
   by position into a pooled buffer from the first level the request asks, each segment's digest checked; the buffer
@@ -229,13 +295,18 @@ What the game reads from files (`components/resource`), changed for the handheld
   `BufferPool::reserve`): the most any form of its chain takes from the level asked is reserved where the request is
   asked, in the order asked, so no thread ever waits on the pool. A request with no room is refused, charged nothing,
   and closes the room to those behind it in the hand-over, so it is asked again first and never passed for ever by
-  smaller ones; a request that takes no room, a file whose own chain stands, still goes. Completions leave in the order asked, each holding its buffer until it does, so room
-  taken where a hand found it let a request asked later fill the pool and the first wait for ever on room only those
-  behind it held, and textures stood grey for the session (#77). This is Unreal's streamer starting a stream-in only
+  smaller ones. **Every request, a file whose own chain stands among them**, by the user's decision: it reserves a
+  credit of its bytes that buys no buffer, and texels widened for the upload are laid in a pooled buffer, so one bound
+  holds everything in flight; a completion holds its file or a buffer, never both. Completions leave in the order
+  asked, each holding its room until it is given back to the feed, which destroys it on a hand
+  (`TextureFeed::giveBack`), so room taken where a hand found it let a request asked later fill the pool and the first
+  wait for ever on room only those behind it held, and textures stood grey for the session (#77). This is Unreal's streamer starting a stream-in only
   within `r.Streaming.MaxTempMemoryAllowed`, and the preparation's own dispatcher, which admits a chain before a thread
   starts it. Refused: the front request allowed past the pool's most, which keeps a wait that only the consumer's order
   frees; a pool sized for the ring, gigabytes for 64 requests at 8192 texels; completions taken as they finish, which
-  gives up the order that stands one image on one frame in two processes.
+  gives up the order that stands one image on one frame in two processes; a standing file admitted with no room,
+  which left 64 files, 1.4 GiB of 4096-square ones, in flight when the device is shortest of room; a second bound
+  beside the pool, two admissions for one question.
 - **A preload is a guess, skipped past the budget** (`CellPreloader`), and asked again later, a door's destination
   asked before it is found, which loads its references for good. Refused: waiting for room, which stalls the queue.
 - **The navigator's tiles stand under the one budget** (`NavMeshTilesCache`), with no cap of their own: a tile is a read
@@ -332,6 +403,42 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
   list re-sent whole as the eye moved, the lists handed over and the takes counted between them, kept in step by hand.
   The reader's thread and the monitor are `CellSupply`'s, over the table, and `CellStreamer` holds the frame's policy.
   Refused: one class of the thread, the lock and the policy.
+- **The placer holds the cells and decides what of them stands, and three things beside it stand apart**: what the
+  game says of a reference (`ReferenceWord`, the word kept for the cells not yet held and the one rule of what it
+  keeps down), a ground's rows (`GroundAdopter`) and the asks by distance (`RingAsks`). Each is stood up with no
+  reader's thread, the placer among them over a cell made by hand. Refused: one class of all four, which only a
+  ring with its thread could test.
+- **A reference the game moves to no finite place is held away and refused once**, named by its number, as both
+  readers refuse a content's place; a lamp whose anchor passes a float through the place is refused where its light
+  is made. Refused: the assert, on a place a script or a save supplies.
+- **Refused in the ring, each measured or looked at first** (`research/2026-12-01-ring-retarget.md`): a held row's
+  trim, since the rows held 59.3 MB for 31.4 MB of content at a reach of ten and 103.8 for 69.3 at thirty, within
+  the half the reader's models are trimmed to, and a trim allocates on the frame that adopts; cells let go a few a
+  frame, the rows' moves 0.47% of a crossing; a model's packed streams given back once adopted, a second lend
+  protocol and a race between a model let go and a cell read naming it, for 64 MiB on the handheld's largest list;
+  rooms sized from the reach, `rooms-held` reporting no table past its room at thirty; and holds in place of
+  OpenSceneGraph's count in `ChainKeys`, whose retire is 0.06% of the crossing and whose count no site can forget.
+- **The reader lends cells and models, and nothing else**: a ground layer holds its image for as long as its cell is
+  lent, the texture table's row holds it from the adoption on, and the image manager's cache answers one object a
+  file while either does. Refused: a reading of each ground texture lent a cell and given back by the frame, a
+  fourth stream of returns for a hold the cache already keeps. What a reader keeps between cells is its own, the
+  groundcover's collector as the storage's (`GroundcoverSource::makeCollector`), so a source the frame owns holds
+  nothing of a read.
+- **The ring adopts one cell a frame, and a flight faster than that keeps up with leaves the far rim behind**: a band
+  of reach `r` cells gains `2 (r + 1)` cells a cell flown, so one a frame keeps up to `8192 f / (2 (r + 1))` units a
+  second at `f` frames a second, 22,300 at the default reach of ten and sixty frames and 7,930 at thirty
+  (`research/2026-12-01-ring-adoption-at-speed.md`). What the rule itself leaves lacking is counted
+  (`AdoptionBacklog`), and `ground-stands` holds the ground short by no more than that, and the cells the game
+  stands, which are adopted first, to every one at any speed: a stop that stands or flies within the bound is held
+  to every cell. Refused: a second cell on a frame the band is behind, the batch behind a threshold, whose frames
+  grow with the speed flown.
+- **What the frame gives back is appended into room the reader made when it lent it** (`CellSupply::publish`,
+  `CellReturns::makeRoom`): a read is filed with room for every cell and hold then lent to come back at once, as
+  `Spares` keeps room for every object to be spare, so a publish copies pointers and reaches the heap for none,
+  whatever the reader's lag; a walk's collect of what was filed makes room for every record's read first
+  (`CellTable::collectFiled`), by the same rule. Refused: a list grown where it is appended, which grew under the lock whenever the reader
+  lagged a second publish; and a swap into a hand the reader emptied, where what waited for the hand grew the frame's
+  own list by the same lag, so a walk's allocations followed the clock.
 - **The reader runs at most `CellTable::sReadAheadMost` reads ahead of the frame**, a read nearer than every one waiting
   taken past it, so a settled walk's wait for its nearest cell is never a wait for room. Refused: a reader let read a whole band ahead of a frame that adopts one cell a frame.
 - **The world is whole before a frame shows it** (`Renderer::standWhole`), asked at the three places upstream's
@@ -349,11 +456,38 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
   for the rim it reads ahead. A wait that brings
   it no nearer for ten seconds shows the world, said. Refused: the preload worker blocking until the ring stands,
   which waits on the main thread with nothing between them; a timed hold.
+- **What the game preloads is asked ahead** (`MaterialsAhead`), by the user's decision: the game's cell preloader
+  tells the renderer each model it loaded, on its worker (`Renderer::notePreloaded`), about a second before it
+  predicts the crossing, and the renderer reads the model's materials there, with none of its meshes, and holds their
+  textures `Hidden` at their floor until the walk that places the cell's objects asks the rest. A change of cells
+  waits for what stands nothing, so a texture at its floor does not hold it, and a cell's objects arrive a cell away
+  or more. The models held are the 1024 told last, since nothing tells when a preload ended. Refused: the textures
+  known first as the game inserts a cell's objects, under which a crossing into a cell of 170 such files held the
+  handheld's frame 90 to 220 ms; the same asked at the finest footprint, as the walk asks, which under the
+  handheld's cap stood shown content late, a mesh standing nothing on 177 measured frames of a leg against 32; the
+  cell reader resolving each cell's objects itself, which writes the game's rule for what an actor wears a second
+  time; and the model list handed over on the main thread, which loads each model twice
+  (`research/2026-12-02-crossing-holds-for-what-the-game-inserts.md`).
+- **What is counted as missing or coarse is what is shown** (`isShown`, `ResidencyReport::mMissingShown`,
+  `mBelowWant`): the residents of `HoldTier::Shown` and above that stand nothing, and the textures of those tiers
+  planned below their want. What is held hidden, a predicted band's ground and what is asked ahead of a cell, is in
+  nobody's sight, and the plan lowers it first. Refused: every demanded tier counted, under which a tour's crossing
+  waited for what no frame shows, a frame that drew every texture in view was told as one that drew stand-ins, 485
+  of them at the most on a leg that drew 45, and every texture counted below its want under a cap of 3600 MiB was
+  one no frame drew (`research/2026-12-02-arena-deadlocks-at-the-cap.md`).
 - **Ahead by upstream's predictions, hidden until in reach**: a view the preloader holds is a slot of
   `Rtx::PredictedBands`, which `TracedTerrain::preload` fills with the position predicted and returns; the streamer
   wants a band of cells around each centre after the eye's, holds their ground `Hidden` and asks their materials from
   the nearest centre, so the land arrives whole. The view's reset or going is upstream's own word that the position
-  is predicted no more. Refused: blocking the preload worker until the band stands.
+  is predicted no more. **A target keeps the two centres nearest the eye** (`CellTarget::sCentresMost`), by the
+  user's decision: each is a whole band read and held, and nothing else bounds the views the game preloads into.
+  Refused: blocking the preload worker until the band stands; every centre a band.
+- **The bands follow the eye once it moved an eighth of a cell over the ground** (`CellStreamer::sFollowShare`): a
+  retarget relaxes and sorts the table's whole band under the monitor the reader files through, and on every frame
+  of a moving eye it was half the ring's walk at a reach of thirty cells
+  (`research/2026-12-01-ring-retarget.md`). The band reads a cell ahead of the reach, of which seven eighths are
+  left, and a ground's tier is asked an eighth past the reach. Refused: the eye's exact position, its height
+  among it, which a head's bob moved.
 - **A cell's ground is held `Shown` inside the drawn reach, `Hidden` in a band past it, the eye's or a predicted
   one, and `Kept` past every band, and indoors the land rests**:
   the grounds held `Kept` and the reader's wants withdrawn, so the plan keeps the exterior while it fits beside a
@@ -369,6 +503,19 @@ is part of it. `RtxSourceTreeTest` holds the order against this table.
   geometry and every device address built from it for room that small.
 - **The world a frame is told** (`world/`): a `WorldReading` becomes the frame's sun, moons, sky, clouds, fog and water;
   the sky's sheets and meshes are read out of the content once.
+- **A weather's air is measured over its record's share of the reach** (`distantFogRamp`), by the user's decision:
+  the ramp ends at the record's distant fog factor of the reach, never nearer than the original's 7168 units, and
+  its depth is the record's and the record's offset summed, as MGE XE scales a distant fog and every OpenMW weather
+  record states the pair (GitHub #89). Refused: the record's depth over the reach whole, the rule before, under
+  which an ash storm over ten cells let through 0.63 of what stood three cells off; the ring of cells drawn in with
+  the weather, which streams some four hundred cells at every change of it and which MGE XE does not do; a storm
+  measured over the original's view whatever the reach, a step in the air where a depth crosses one
+  (`research/2026-12-02-a-storms-air.md`).
+- **The weather's air runs as far as the world is built** (`fogAlong`, `fogFarthest`), by the user's decision: the
+  volume's to its reach and the layer's closed form past it, even, for a ray that finds nothing as for one that meets a
+  hill, and a mirror's leg by the same ranges from the eye. Refused: the air ended at the volume, sized when the reach
+  was four cells, under which clear weather over ten let through 0.68 of everything past 3.7 cells; the band read once
+  for the stretch, which drew plumes across the sky.
 
 ### Materials
 
@@ -432,6 +579,11 @@ Never an assert and never the end of a frame: readers answer with a `Result`, ev
 
 - **State is read by what it does, not by its presence** (`statereading.cpp`): only a stencil test that can reject is
   unread.
+- **An image file is read where upstream's reader reads it, and nowhere else**, by the user's decision: a DX10 DDS of
+  BC1, BC2, BC3, `BC7_TYPELESS` or eight-bit RGBA or BGRA (DXGI 27-29, 70-78, 87-88, 90-93, 97), which OpenSceneGraph's
+  reader has no case for, draws the warning texture in both renderers. A replacer made for OpenMW ships none: of the
+  46 k loose DDS files under the PBR stack and the Repack, none has a DX10 header. Refused: a reader of the fork's own
+  for them, content upstream cannot show.
 - **Faces a wireframe draws are lines, left out as an `NiLines` is**, by the user's decision: a ray meets no width of a
   line. Refused: thin ribbons; faces, a filled sheet where OpenGL draws lines.
 
@@ -458,9 +610,12 @@ filled on the loading screen (`research/2026-11-08-normal-map-chains.md`).
 - **The key is the content** (`ContentStore::Key`): the pass's name and version and every byte it reads. Refused: path,
   size and time, which a file inside a BSA makes quietly wrong.
 - **One file an entry, and every entry untrusted**, as ccache and Bazel's disk cache keep theirs: a trailer states what
-  the entry is with its digest, a file that does not match is a miss and deleted, and a write is a rename. Refused:
-  SQLite, by the user's decision; a pack file a pass; a sync before each rename, where the digest finds what a power
-  loss left.
+  the entry is with its digest, a file that does not match is a miss and deleted, and a write is a rename out of the
+  one folder its temporaries stand in, the only one a start lists. Whether an entry stands is one `stat`
+  (`Store::holds`), and the read that reaches a faulted one finds it. Writes are filed in the order they came, a
+  payload past the queue's bound in its turn. Refused: SQLite, by the user's decision; a pack file a pass; a sync
+  before each rename, where the digest finds what a power loss left; a trailer read for every entry a preparation's
+  manifest names, thousands of files opened at every start.
 - **An entry's file stands in its kind's folder, and holds a digest a segment** (format 3): the start loads one kind's
   small entries and passes a kind held at any size by without opening a file, and a made chain is filed a segment a
   level, its form's byte last, so a range of its levels can be read and checked alone, as KTX 2 indexes its levels.
@@ -517,7 +672,10 @@ filled on the loading screen (`research/2026-11-08-normal-map-chains.md`).
   with nothing whole draws the stand-in. Refused: the stand-in for the read's length, a grey a bake could keep.
 - **A ground composite is made only of layers the device stands whole**: a chunk waits on its stack until each has
   arrived, and the device says, in the log a tour reads, any layer that draws the stand-in as a bake is recorded.
-  Refused: rebaking a chunk once a late layer lands, a second bake for what waiting never makes wrong.
+  A layer whose file failed counts as standing, what stands for it being all it will ever read, and a frame looks at
+  sixty-four waiting chunks at the most. Refused: rebaking a chunk once a late layer lands, a second bake for what
+  waiting never makes wrong; an ask with a failed layer dropped, which leaves its chunk summing its stack at every
+  hit for good.
 - **The store is filled on the loading screen, in the game's own process** (`Rtx::ContentPreparation`), by the user's
   decision: every model and land texture the content list names, walked as the cell reader walks them. Refused: a
   child tool behind a pipe protocol; a launcher tab, a second route.
@@ -562,6 +720,29 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
 - **The device holds the queue, the command pool, the `Timeline` and the `Graveyard`.** The timeline is the one clock,
   never read by the host on the frame path; the graveyard keeps what a submit may still read until the timeline passes
   it. A missing required feature refuses the device; an optional extension is taken whole or not at all.
+- **A frame's epoch is what the last wait left**, by the user's decision (2026-12-01), the timeline's own rule: a
+  slot is free on a frame the frames drawn decide, never the card's speed. Refused: a poll of the queue as a frame
+  opens, under which a slot's reuse moves with the device's speed and `repeat` cannot see it; a wait for the
+  hand-over before at each opening, which gives up the frame the host runs ahead of the device. It costs a retiring
+  slot one frame at the most.
+- **A device is held to the widest workgroup and the most shared memory a kernel declares**
+  (`sWorkgroupLanesFloor`, `sSharedMemoryFloor`): the sprites' scan and shade run 1024 lanes and the shade keeps
+  28672 bytes, past the 256 and 16384 Vulkan 1.4 guarantees
+  ([Required Limits](https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-minmax)), so a device under
+  them is refused by name where it failed at the kernel's pipeline. A test reads both off every shipped module.
+  Refused: the kernels narrowed to the guarantee, a grid of sixteen cells a side for a chimney's column.
+- **A pipeline borrows its layout of the pass that made it** (`PipelineLayout`), and the pipelines of one push
+  block and one set share one: a set pushed or bound for one stands for the next, Vulkan's
+  [layout compatibility](https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html#descriptorsets-compatibility)
+  in its strongest form. A pipeline is stated by a spec (`ComputePipelineSpec`, `TracePipelineSpec`,
+  `GraphicsPipelineSpec`). Refused: a layout a pipeline, sixty layouts of one statement for the trace's kernels and
+  five for the wavelet's.
+- **A channel is laid out once and rests in `GENERAL`, and a frame hands its channels over by one dependency**:
+  every pixel a trace writes is written before it is read, so a frame carries nothing of a channel into the next
+  but its layout, and a barrier an image stated one order forty times a frame (`GBuffer::begin`, `handOver`). An
+  arena's image still discards each frame from where another left its memory.
+- **A frame's timestamps are reset from the host as it begins** (`GpuTimer::beginFrame`), behind the wait for the
+  slot's last frame, and not by a command a zone.
 - **A call without a device to lose is spelled so** (`checkVkWithoutDevice`), confined to making the instance and the
   device. Refused: one overload with an optional device, which a caller could leave out.
 - **Buffer markers in every build, NVIDIA's checkpoints on request** (`OPENMW_RTX_BREADCRUMBS`). Refused: a checkpoint a
@@ -608,8 +789,28 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   second against the caches', which let a block given back go to the caches the next second; a fixed split, which a
   host that grows in a long session outruns; a heap both device-local and host-visible as the sign, which a discrete
   card with resizable BAR states too; the kernel's pressure stall figures, which report a stall once it has happened.
+- **An owner of device objects buries them in one order, its destructor's**: a view before its image, a handle
+  before its memory. Its move assignment is the destructor and then the move constructor (`takeOver`), the standard's
+  example of an object replaced in its storage ([basic.life](https://eel.is/c++draft/basic.life)), and its scalars
+  empty as they move (`Emptying`), so the move constructor is the compiler's. Refused: a defaulted assignment,
+  which ends members in the order declared, the reverse; a hand-written list of members, which one added and not
+  listed leaves in the husk.
+- **A buffer that grows is whole from its constructor and grows by one verb** (`GrowableBuffer::ensure`), under the
+  growth it was made with: doubling, a scene's tables, whose next size it owes the ceiling; exact, a storage or a
+  read-back; or doubling within a room, a scratch. Refused: a verb a rule, chosen at each call, under which a table
+  declared doubling and grown exactly owed a growth it never made; and an `open` after the constructor, an empty
+  state every method asserted against in owners that held their device from the start.
+- **Blocks and the table of their addresses are two types** (`BlockRun`, `BlockTable`): a run joined with another
+  under one table makes none of its own. Refused: every run with its table, six tables a scene that no shader read.
+- **Refused in the device's memory, each measured or looked at first**: trailing blocks given back, since a room
+  after the island crossing holds 127.1 MiB of geometry for 3.41 M vertices reached and nothing past the runs' end,
+  which does not recede while the land rests held; a view scene's texture array at its table's room, one doll's
+  16 MiB on Mesa's AMD driver against a device feature asked of every vendor; a growth owed by the heap its memory
+  landed on, which leaves unowed only staging's next block and read-backs no owner knows ahead; a
+  `Buffer::boundInto`, a second, non-owning state for one caller of fifteen lines; and byte counts by the
+  allocator's rounding, which the tests hold to values computed by hand.
 - **Device memory is made off the frame where it can be kept**: a buffer that grows with its batch doubles within its
-  room (the normal spread's means), and a staging block past the kept size goes back only once idle 600 submits, about
+  room (`grownWithin`: the normal spread's means, the builds' scratch and the refits'), and a staging block past the kept size goes back only once idle 600 submits, about
   ten seconds, as jemalloc's dirty pages decay (`StagingRing::shed`). The handheld's PBR tour spent 1.9 s of its
   frames in `vkAllocateMemory` before (`research/2026-11-17-longest-frames.md`). Refused: each made to its batch's
   size and let go past its room, made again at the next crossing.
@@ -625,17 +826,99 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   another. Chunks of 64 MiB are made and freed on a thread of their own (`ChunkSupply`), answered by an event: the
   handheld spent 1.9 s of a PBR tour's frames in `vkAllocateMemory` (`research/2026-11-17-longest-frames.md`). The
   cap is the budget less what the process holds outside the arena, the frame's gap, the largest growth an essential
-  table owes and one chunk in transit. Until structures join it, their storages stand outside and count so. Refused:
+  table owes and one chunk in transit. Refused:
   pools a use, which starved one kind at its ceiling beside another's room; a take a texture, whose holes the
   handheld refused a thousand small takes beside (`research/2026-11-16-handheld-content-pool-fragmentation.md`).
+- **A class's slab is the shortest power-of-two run of pieces that holds eight of its slots, a chunk at the
+  most** (`SlotLayout::slabPiecesFor`), by the user's decision: the rule Linux's slab allocator sizes a slab by
+  ([`slab_min_objects`](https://www.kernel.org/doc/html/latest/admin-guide/mm/slab.html), "how many objects must at
+  least fit into one slab"). A slab stands at a multiple of its own length, as a buddy allocator places a block, so
+  two free runs side by side are one of twice the length and the slabs the plan counts pack into its chunks with no
+  piece between them. A class a chunk holds fewer than eight of is large, each slot a block of its own. Refused: a
+  slab either a piece or a whole chunk, under which 21 classes of the handheld's arena held 63 chunks for 3414 MiB
+  of textures, 618 MiB free inside them and most of it in ten classes of 4 to 39 textures; two lengths, 16 MiB or a
+  chunk, which gave back less of it (`research/2026-12-02-arena-deadlocks-at-the-cap.md`).
+- **A piece is a mebibyte, sixty-four to a chunk** (`SlotLayout::mPieceBytes`), by the user's decision: the granule
+  under the slabs is small enough that the eight-slot rule sizes the slab of every class from 128 KiB slots up, as
+  mimalloc's 64 KiB slices stand under its 32 MiB segment and a kernel's pages under its slabs. Refused: 4 MiB,
+  sixteen to a chunk, under which 72 classes of a handful of slots each held a piece, 256 MiB of the desk's 655 in
+  no slot under a cap the content filled; 256 KiB, priced at 35 MiB more, whose 256 pieces a chunk want the free
+  runs kept by order as a buddy allocator keeps them, where the ledger walks a chunk's pieces; fewer slots to a
+  slab, whose tails grow; and slabs of an exact length, as jemalloc cuts them, which leave no tail and do not pack
+  by count (`research/2026-12-02-what-the-arena-holds-in-no-slot.md`).
 - **A chunk past the plan is asked where an operation found no room and nothing could drain to make it**, the
   transit chunk where the arena holds the plan's, and more while what is held and one chunk fit the cap: the plan
-  counts the slots it gives, and the slabs a class holds past those are holes no drain could empty. The chunk a drain
-  emptied goes back while what is held stands past the cap. Refused: one chunk past the plan at the most, under which
-  the handheld's flight stood a hundred meshes short for good.
-- **A drain chooses only what the hand-over draining may move** (`MovableOwners`), and a drain whose class lost its
-  room elsewhere is given up: one of a picture's slots waited for a hand-over that picture never had again, 2766
-  frames of a handheld leg.
+  counts the slots it gives, and the slabs a class holds past those are holes no drain could empty. None is asked
+  beside a chunk on its way, which is the room that want waits for. The chunk a drain emptied goes back while what is
+  held stands past the cap. Refused: one chunk past the plan at the most, under which the handheld's flight stood a
+  hundred meshes short for good.
+- **What gives memory back never waits on the cap** (`ArenaBlocks::RoomUse`): an operation that leaves a larger
+  slot than it takes, a lowering or a structure's tight copy, read off the two slots and not named by its caller
+  (`Residency::ensureRoom`), is asked its chunk wherever nothing could drain to make it, whatever the arena holds, as
+  the kernel opens its reserves to an allocation that "will allow more memory to be freed very shortly"
+  ([`__GFP_MEMALLOC`](https://www.kernel.org/doc/html/latest/core-api/mm-api.html)). What takes memory, an arrival,
+  a raise or a build, keeps the rule above. A chunk is asked only for a class the plan gives slots it has no slab
+  for, one a close, so the arena comes to no more than the plan's chunks beside what stands, and a device that
+  refuses one states its room as above. Refused: every operation held to the cap, under which a lowering waited
+  for the room its own source held: a cap that fell on a full arena lowered nothing for good, and the handheld's PBR
+  tour stood ten seconds at a crossing beside four lowerings and a texture come with no slot
+  (`research/2026-12-02-arena-deadlocks-at-the-cap.md`).
+- **One drain search for a run of any length** (`SlotLedger::drainFor`): every aligned run of the length wanted is
+  weighed by the slabs that stand in it, a slab longer than the run among them, and the one whose slabs hold the
+  fewest live bytes and fit elsewhere drains; where none empties yet, a slab its class has to spare, only where
+  packing the slabs can leave such a run. So the arena comes to the packing the plan counts, moved a frame's copy
+  share at a time, as VMA's defragmentation runs in passes under a byte limit and frees the blocks it emptied
+  ([VMA](https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/defragmentation.html)). No new slab
+  opens in a run that drains until it emptied or the drain was given up, which gives the run up whole: its free
+  pieces are the shortest free runs there are, where a moved slot's class would open its slab and keep the run from
+  ever emptying. Refused: a search
+  a slab length at a time, under which a piece wanted beside chunk-long slabs half empty, and a chunk wanted beside
+  one-piece slabs half empty, each found nothing to drain at a full arena.
+- **An arena past its cap that holds a chunk past its plan gives a free chunk back, and where none is free drains
+  one** (`ArenaBlocks::close`). A lowering stands where it found room, the transit chunk among it, and the chunks it
+  left keep the slabs it did not touch. Refused: giving back free chunks alone, under which two chunks stood under a
+  cap of one for good, neither free and nothing wanting the room that would have drained one
+  (`RtxResidencyTest.aCapThatFallsOnAFullArenaLowersThroughAChunkInTransit`).
+- **A refused block is the device stating its room** (`ArenaBlocks`). `vkAllocateMemory` answers
+  `VK_ERROR_OUT_OF_HOST_MEMORY` as well as `VK_ERROR_OUT_OF_DEVICE_MEMORY`
+  ([`vkAllocateMemory`](https://docs.vulkan.org/refpages/latest/refpages/source/vkAllocateMemory.html)), and both
+  leave nothing half made: the plan is then held to what the arena held, and the device asked again after a wait that
+  doubles, one block a wait. Refused: an ask every frame, which fails a 64 MiB allocation a frame beside a plan that
+  lowers nothing; a throw on the supply's thread, which ends the game for what content was designed to be refused.
+- **No operation of a hand-over gives back a slot the hand-over reserved** (`Residency::ensureRoom`,
+  `NullDevice::give`): a structure a drain moved is copied tight, and a texture it moved replaced by its arrival, a
+  hand-over later, so a copy reads what stood before its hand-over and no copy another's. A bake still reads a source
+  its own hand-over stood, which the arrival records ahead of it. Refused: the move and the tight copy in one hand-over,
+  a barrier between the two copies, which left the clone's slot before it was live: a picture's scene handed over while
+  a drain waited on it stopped a debug build, and a release build's slab counted a live slot too few until the hand-over
+  returned.
+- **A drain takes a slab whoever owns its slots, and a scene is handed over while it holds room up**
+  (`SlotLedger::drainFor`, `Residency::holdsRoom`), by the user's decision: each scene moves its own slots at its
+  next hand-over, which the view queue gives a picture nothing draws (`ViewSchedule::handOverHolding`) as the world
+  has one a frame, so no slot stands where nothing may move it and a plan that lowers an idle picture's content
+  takes effect. Every frame that hands the world over hands such a picture over, a frame that only covers among
+  them, and each hand-over moves its scene's own slots past another's, so a slab of two scenes' slots empties in
+  one frame. A wait on a scene not handed over in `Residency::sSceneWaitsMost` frames ends: the drain is given up,
+  room is asked as though nothing drained, and that scene's slots are no drain's until it is handed over again
+  (`OwnerSet`); a drain whose class lost its room elsewhere is given up too. Refused: a drain of only what the
+  draining hand-over may move, under which a picture's scene, handed over only as its picture was redrawn, held a
+  slot in eleven chunks of the handheld's arena through a flight
+  (`research/2026-12-02-arena-deadlocks-at-the-cap.md`); a wait with no bound, which on frames that covered and
+  handed no picture over stood seven crossings of a flight their ten seconds, every other drain waiting behind the
+  one; and chunks of a view's own, as .NET groups what is pinned
+  "so they do not interleave with non pinned ones"
+  ([pinned heap](https://github.com/dotnet/runtime/blob/main/docs/design/features/PinnedHeap.md)), which gives a
+  chunk or two to a doll and leaves its slots where they stand.
+- **What a row that rests is, is written once** (`ResidentRows`): the rest, the wake, the settling, the device's word
+  and the slot's tenant, for the textures and the meshes alike; a release stays its table's, which alone knows what
+  the row gives back, and the three policies that release are one body each over either table. Refused: the same
+  five written a table, and the bound branching a table.
+- **A slot is reserved until its operation ran, then live** (`SlotLedger`): committing at the reserve made a
+  lowering's destination a drain's candidate in the hand-over that writes it. Refused: a barrier between two copies
+  on the device alone, which orders the copies and still pays the second.
+- **Residency walks every row a hand-over, and not the rows that moved**: checked,
+  `research/2026-12-01-room-after-the-land.md`, a room's hand-over after the land costs 0.07 ms a frame more at the
+  median and 0.2 at the 99th on the desk. Refused: fourteen passes turned into lists kept by change, for that.
 - **One residency policy for the content**, by the user's decision: textures and static meshes follow one rule, the
   plan's. Content nothing names is kept while it fits nine tenths of what the demand leaves, the most lately held
   first, a texture at the level it stands or a level coarser, and its next take is its slot, as D3D12's residency
@@ -692,6 +975,17 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   interface's pictures. The denoiser's images exist only where its filter runs, and a channel only where its reader is.
 - **`DisplayChain`**: bloom, exposure, glare, tone, debug lines. The glare fader and Night-Eye's lift come after the
   curve, as the rasterizer adds them, with `[Video] gamma`; the GUI draws after it.
+- **A frame with no past is shown at what it meters** (`MeasuredExposure`, `exposure.comp`), by the user's
+  decision: a load, a cut and a new world take the exposure their first frame meters, outright, Unity HDRP's rule at
+  a history reset (`AdaptationMode.Fixed` where `resetPostProcessingHistory`). **That frame is traced and not shown,
+  and the one after meters outright again** (`FrameTraced::mEyeLost`, `FramePast::afterEyeLost`): its trace read the
+  exposure of the place before, which its glows are shown at and its fireflies held under, 165 times apart between
+  a day and a room. One frame at the most on end, so a clock a script moves on every frame freezes no picture.
+  Refused: a bright day's exposure to open from, the rule before, under which a teleport and a script's step of the
+  clock stood a room near black for two or three seconds (GitHub #86, #87), and whose reason, a world half arrived
+  on its first frame, went when a change of cells came to hold the game until what is near stands; the eye kept and
+  closed at once where the frame meters brighter; a start by the hour and the place, which is a guess; a clock's
+  jump alone keeping the eye, which leaves the teleport (`research/2026-12-02-the-eye-at-a-cut.md`).
 - **What the eye sees of a glow, a sheet and an additive blend is shown at one value whatever the exposure**
   (`SHOWN_WHITE`), by the user's decision: Unity HDRP's emission at an exposure weight of nought and Unreal's
   `EyeAdaptationInverse`, with the exposure the frame is shown at, the frame before's or the one a run fixed ahead of
@@ -726,16 +1020,30 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
 - **One bounce, no deeper path**, by the user's choice: a wall's albedo made a second bounce a tenth of the first,
   measured while vanilla colours were delit (`research/2026-11-05-room-ambient.md`).
 - **Indirect lighting can be turned off** (`[RTX] indirect lighting`): off, a kernel apart (`unbounced.comp`) stands the
-  ambient under one occlusion ray, so the bounce's registers are not paid for.
+  ambient under one occlusion ray, so the bounce's registers are not paid for. Both sides' kernels are in the set a
+  start draws with, since the setting changes at run time and a side made behind the start is a frame that waits
+  for a kernel: one kernel of a cold start and none of a warm one.
 - **A room's record is not its light where a bounce is traced**: a landing and an unbounced surface take fixed shares of
   the ambient, by the user's choice (`research/2026-11-05-room-ambient.md`).
 - **`bounce` and `landing` dispatch a ray in turn**, so one ray holds the memory one bounce did.
 - **A bounce's landing reads no normal map and takes its lobe as diffuse** (`lobeAsDiffuse`), a reflection's as well:
-  the lobe's directional albedo at the landing's cosine and roughness added to its diffuse, as Unreal's surface cache
+  the lobe's directional albedo at the landing's cosine and roughness in its diffuse, as Unreal's surface cache
   takes every hit as diffuse with a metal's reflectance added in (`EnvBRDFApproxFullyRough`) and its ray-traced path
   drops a material's normal map (the Ray Tracing Quality Switch). Its lobe held the landing a register tier up with a
   scene's maps (`research/2026-11-19-one-kernel-registers.md`). Refused: the lobe dropped, a metal black in the
   bounce; the normal map alone, which saved no register.
+- **A landing's diffuse half keeps what its lobe did not reflect**, by the user's decision (2026-11-30):
+  `albedo * (1 - E) + E` with the compensated directional albedo the code already holds, as Fdez-Agüera splits a
+  surface's response between its lobe and its diffuse
+  ([JCGT 8(1), 2019](https://jcgt.org/published/0008/01/03/)), so no surface returns more than it met. Mapped
+  content's rooms are 0.05 to 0.16% darker for it (`research/2026-12-01-shading-once-a-surface.md`). Refused: the
+  sum, which hands a bright rough dielectric up to a sixth of its albedo more at a cosine of a tenth; Unreal's flat
+  `0.45 × SpecularColor`, which drops the landing's own roughness and angle and still takes nothing off.
+- **A draw's azimuth goes through `phasorAt`**, as the waves' turns do: Vulkan bounds `sin` and `cos` to an absolute
+  error of 2^-11 inside `[-π, π]` alone
+  ([Precision of GLSL.std.450 Instructions](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html)), and
+  `TAU` times a draw reaches `2π`. Refused: `TAU * (u - 0.5)`, one subtraction, which turns every draw half round
+  and so every picture's noise; a comment saying the draws need no bound.
 - **A frame's rays take the next steps of the golden-ratio turn**, a stratified sample over time (Wolfe et al. 2022).
   Refused: a hash a ray.
 
@@ -758,7 +1066,41 @@ order. The folders keep the core's rule, in this order, with `VulkanRenderer` an
   and Omniverse's firefly filter hold it; a glow no lamp stands for lights only through the rays that find it. Refused:
   ReBLUR's ring on every history, which doubled the bias; the excess spread back (Zirr et al. 2018)
   (`research/2026-11-13-a-bright-emitter-in-the-mages-guild.md`).
-- **A history store selects each non-finite component to nought**, after the census counts it.
+- **A denoised frame nothing sums is composed in the wavelet's last level**, with no level written for a composite
+  pass to read back; the composite stays for a frame nothing filtered, and a sum.
+- **A frame with a sea composes in the cascade, and its split pixels are blended after it**, by the user's decision:
+  as Quake II RTX interleaves its fields over one composed colour image
+  ([`checkerboard_interleave.comp`](https://github.com/NVIDIA/Q2RTX/blob/master/src/refresh/vkpt/shader/checkerboard_interleave.comp)),
+  here over the water's tiles alone (`SplitBlendPass`). Read from the composing level's own copy of its light and
+  written to the frame, since a split pixel's neighbours split too and a blend in place would read what it writes.
+  What it costs: a split pixel's terms are read back as halves, a store a pixel in the last level of a frame with a
+  sea, a kernel and a pass. Refused: the composite pass on every frame of a cell with water
+  (`research/2026-12-01-air-readers-and-split-blend.md`); the cascade composing only where the interleave is off,
+  which no played frame is.
+- **The glossy and the pane histories span half a second and at most 32 frames**, by the user's decision
+  (2026-11-30): `LAYER_HISTORY_SECONDS`, their 32 frames at 60 frames a second, through the bounce's own
+  `Rtx::HistoryLength`, so nothing moves at 60 or faster and a slow frame's trail is bounded, as NRD sizes every
+  history ("maxAccumulatedFrameNum = accumulationPeriodInSeconds * FPS",
+  [NRD's README](https://github.com/NVIDIA-RTX/NRD/blob/master/README.md)). What it costs: 6 to 10 frames of
+  history at the handheld's frame (`research/2026-12-01-history-gathers.md`). The shadow's filter keeps its SDK's
+  blend. Refused: the bounce's quarter second for all, 15 frames at 60, which the bounce measured clean only under
+  its antilag; 32 frames at any rate, a trail of 1.8 to 3.2 s on the handheld.
+- **A temporal filter matches its history's taps first and gathers them after** (`RTX_HISTORY_MATCH`,
+  `RTX_HISTORY_GATHER`), each tap loaded once, and the shadow denoiser reads the accumulator's match for its
+  nearest tap as for its four. Refused: one loop that matches and sums, a tier of registers on AMD's drivers for
+  the accumulator and the glossy filter (`research/2026-12-01-history-gathers.md`); a loop a kernel, which five
+  copies once wrote five ways (`RtxSourceTreeTest`).
+- **A filter takes the arms' eye as the seven numbers it differs from the world's by** (`eyeOfPixel`), and the
+  trace selects its eye whole (`eyeOf`): a camera selected whole a tap held both cameras through a filter's taps,
+  and the seven selected in the trace were hoisted over its walk and held through it
+  (`research/2026-12-01-history-gathers.md`). Refused: one shape for both, which costs one side a tier of
+  registers whichever it is.
+- **A history store selects each non-finite component to nought**, after the census counts it. The wavelet's wide
+  level and the accumulator's feedback store without it: what they read is already made finite, their spreads are
+  floored and `roundedToHalf` holds an infinity, so no test can be made to fail for want of it.
+- **The shadow's levels and the wavelet's are recorded apart, each filter's in a run**: a zone is one stretch of
+  commands, and a stage holding a level of each would be one zone, where every A/B of either reads `shadow`
+  against `filterN`. Refused: the two as one loop of four stages, three drains of a frame's fewer.
 - **A pass declares no shared tile it does not read**: what a workgroup declares is what lets another run beside it
   (`research/2026-11-13-amd-integrated-register-tiers.md`). The shadow filter walks its taps once for both fields.
 - **The denoised frame is not bit-exact on every card**: on a high-end NVIDIA laptop GPU under a busy queue, the first
@@ -787,9 +1129,19 @@ is a ray query.
   Refused: statistics only in a harness run, which left a spill on a player's card unseen.
 - **A stage a kernel, in one fixed order**, the channels between them, as Quake II RTX traces its stages as passes: one
   kernel carrying every walk's record spilled (`research/2026-10-21-amd-integrated-stage-times.md`). Refused: a
-  wavefront with queues; every point's light stored.
+  wavefront with queues; every point's light stored. The order is one table (`sStages`), which the record, the
+  compile and the kernels' listing walk: how a row's dispatch is sized and which frames record it are the row's, so
+  no stage is named where the stages are recorded.
+- **Set 0 is pushed twice a trace**, for the launches and for the stages (`TraceInputs::push`), where it was pushed
+  and three sets bound a dispatch, twelve to thirty times a frame with the same contents: every kernel of a bind
+  point is made against the one layout.
 - **A stage's phases are loops of their own**, so only one walk's records stay live across a traversal
-  (`research/2026-10-30-amd-handheld-stage-times.md`).
+  (`research/2026-10-30-amd-handheld-stage-times.md`). Refused: `media`'s two marches as one loop, 2085
+  instructions fewer and a tier of registers more on RADV, past its ceiling
+  (`research/2026-12-01-media-water-sprites.md`).
+- **`resolve` is one function, its phases in the order the registers were measured to allow**: they share a dozen
+  locals, the material's and the mesh's rows read twice on purpose among them. Refused: a function a phase, eight
+  or more parameters each and no place for why a row is read again past the stack.
 - **A stage whose rays wait on no other's answer works out its light before the first one**, as NVIDIA's best
   practices ask.
 - **A ray is asked at its turn, and what a traversal does not read is not held through it**: a gather keeps where its
@@ -814,6 +1166,34 @@ is a ray query.
   and met every layer behind the one it answered again. Four gave a crystal's cluster back 7.1 ms of the handheld's
   frame (`research/2026-11-30-panes-and-paint-bench.md`). Refused: two, a quarter of eight's gain; eight, which cost a
   room of one layer a pixel 0.9 ms of the handheld's trace.
+- **A stage takes what no ray answers ahead of its gather**: the solid's glow, the landing's and a layer's are
+  stored or weighed before the lamps are walked, so the gather carries none of what it reads. Taken past it the glow
+  held `direct` with a relief a tier of registers up on both AMD drivers
+  (`research/2026-11-30-stage-records-and-stores.md`).
+- **One stack of layers for both eyes** (`PaneStack`): the arms' layers are all met ahead of the world's and `over`
+  is associative (Porter and Duff 1984), so the world's path stands in the arms' stack as the rest of its own ray
+  would. Refused: a stack an eye, nineteen values more through every layer's resolve and rays, a wave of `panes` on
+  both AMD drivers; the peel's queue in workgroup shared memory, which caps RADV's waves by its bytes and gained
+  the handheld nothing over the one stack (`research/2026-11-30-stage-records-and-stores.md`). What it costs: on
+  NVIDIA's driver `panes` steps down to 128 registers with more of a lane's local memory, under a hundredth of a
+  millisecond of the desk's frame.
+- **The trace stores only what no later stage stores for that pixel**: a solid's albedos and lift are `direct`'s,
+  which resolves it, and stored by both they were four stores of nearly every pixel, 1 to 6% of the trace on the
+  handheld. A branch on the record's kind, uniform across a tile of solids, and measured.
+- **A frame's air is traced for its readers** (`VisibilityConstants::mAir`): `AIR_SCATTERS` where the fog has an
+  extinction, `AIR_LIGHTS` where a lit puff or a surface seen through (`InstanceCounts::mSeenThrough`) takes its
+  light from the froxels, and with neither the fog's three passes are not recorded and `fogVolumeAlong` answers
+  clear air. The ambient's ray is cast for any reader, by the user's decision: cast for a lit puff alone, a layer
+  past the layers' own rays took whatever fill the volume last held. A volume's history stands only behind a
+  trace of its own (`AIR_HISTORY`), and the held lamp's ray is cast in every frame the passes run, since a
+  history begun at its first reader left that reader dark while it filled. Refused, by the user's decision: a
+  froxel's rays gated by what reads that froxel; the froxels past every surface of their tent left untraced, a
+  third to a half of the grid outdoors by a reading, which a pixel looking through a gap narrower than a column
+  reads, and which Unreal keeps experimental
+  ([`r.VolumetricFog.ConservativeDepth`](https://indxzero.github.io/ue544cvarwiki/articles/r.volumetricfog.conservativedepth)).
+- **The lobe's two channels are stored by a frame whose scene places a mapped material**
+  (`ChannelWrites::mLobe`), and cleared once to no lobe where none does, as the puffs' channel is: every pixel of a
+  vanilla frame stored two texels nothing read.
 - **The eye's peel weighs a layer by its opacity alone and resolves what it ends on once, past its loop**
   (`layerWeightOf`); the layers' stage asks a hit's opacity the same way. Refused: the hit stored ahead of its resolve
   and read back.
@@ -846,9 +1226,17 @@ is a ray query.
   every frame that compiles them in (`research/2026-11-19-one-kernel-registers.md`). Each class's dispatch waits on
   the one before, which wrote the same images. Refused: a branch on the material in one kernel, which holds the
   maps' registers on every tile.
-- **A chain under a written image is one dispatch**: AMD's single-pass downsampler. Refused: a blit a level, whose
-  drains raised the p99 (`research/2026-11-13-mip-chains-in-one-pass.md`).
+- **A chain under a written image is one dispatch**: AMD's single-pass downsampler, its lanes sharing through
+  shared memory alone (`FFX_SPD_NO_WAVE_OPERATIONS`), in the upscaler's two pyramids as well. Refused: a blit a
+  level, whose drains raised the p99 (`research/2026-11-13-mip-chains-in-one-pass.md`); the downsampler's default,
+  quad swaps between lanes, which stores to shared memory a neighbouring lane loaded with no barrier between them
+  and takes a workgroup's lanes four by four for the quads, neither of which Vulkan promises, for no time a frame
+  shows (`research/2026-12-03-downsampler-shared-memory.md`).
 - **Exact numbers over smaller ones**: no f16 arithmetic, no snorm16 normals.
+- **A surface's normal is a code of two twelve-bit fields** (`packSurfaceNormal`): an octahedral axis steps 0 to
+  4094, the code stays under 2^24 and exact as a float. Refused: base 4095, which every tap of every filter took
+  apart by a divide and a modulo for the one value an axis leaves unused, 3 to 6% of the shadow's and the wavelet's
+  zones on the handheld (`research/2026-11-30-stage-records-and-stores.md`).
 - **No reuse of direct light**: only the held lamps' visibility is noisy, which the shadow denoiser filters. What the
   frame before decides is which lamps each ray is drawn among, never the light.
 - **The lamps' draw is two strata, their visibility one fraction**: the lamps the tile's rays reached most often the
@@ -859,7 +1247,17 @@ is a ray query.
 - **8x4 invocations at 32 lanes**, AMD's advice for ray queries on RDNA.
 - **Every driver draws its first frames on the full kernels**; the frame's own tuple compiles behind them and takes
   over, as Godot's ubershaders and Dolphin's hybrid mode do. Refused: every tuple ahead of the first frame, minutes and
-  gigabytes at a first start.
+  gigabytes at a first start. A tuple is a sea or none by the most a tile asks (`TraceTuple`), six and dense: a
+  relief without the maps has no spelling.
+- **A stage's tuples that its module reads alike are one kernel, known before a hand compiles**: which constants a
+  module reads is its SPIR-V's to say, so the map from a tuple to the tuple that stands for it is made from the
+  modules alone, and a hand makes each such kernel once (`TraceKernels`). Refused: the map found at run time, a
+  hand waiting on the hand that claimed the same kernel.
+- **A trace waits for its kernels once, where it asks its tuple** (`TraceKernels::tupleFor`), ahead of its first
+  launch; every read of a kernel after that waits on nothing.
+- **No class for what holds no state**: the stages' record and the sprites' launches are functions over
+  `TraceKernels`, and the air's three passes are `FogVolume::record`, whose barriers already stand between them.
+  Refused: a class of one method for each.
 - **Specialization constants, not branches, remove what a frame or a tile cannot use** (`lib/variants.glsl`), only
   where the code they remove holds registers: the sea for the frame, and the maps and a relief for each class of tile
   past the trace ("A kernel a class of tile, not a frame"); the trace and the water's stage read the maps in every
@@ -936,7 +1334,7 @@ change, a time skip — resets every history.
 ## Threads
 
 - **The main thread** makes every seam call, walk, submit and wait.
-- **The cell reader** reads cells and lends their models and images to the frame.
+- **The cell reader** reads cells and lends them and their models to the frame.
 - **The kernel compile** builds the full tuple before the first frame, then the other tuples while the game runs; a
   harness run waits for every tuple, so no frame changes kernel.
 - **One-shot batches** (`Rtx::runInParallel`) join their hands before they return.
@@ -974,6 +1372,15 @@ machine that cannot run the backend throws `Rtx::Unsupported`, naming what is mi
   `os.ReadFile`: a temporary renamed over the target, as LLVM's `writeToOutput` and Chromium's `ImportantFileWriter`,
   synced for what a person keeps; a cache's entries keep their own digest.
 
+- **A seam call that may not fail is `noexcept`**, the class's own stated rule and Core Guidelines E.12. Refused: a
+  throw into `Engine::frame`'s catch, which logs it and repeats the cell change over a renderer stopped mid-frame.
+  Not the interface's backend, whose one call under that catch leaves a texture sized with no slot, drawn as
+  nothing and asked once: ending the game for an interface texture is the worse answer.
+- **A contract every caller in the tree keeps is an assert, and a walk's arguments stay four**: a description built
+  anew without its arrivals is `MeshArrivals::of`'s assert and no `Rtx::InputError`; the eye's jump is told before
+  the walk (`setJumped`) and is no fifth parameter through some hundred call sites, for a span no walk reads after
+  a throw that ends the frame.
+
 ## Harness and tests
 
 `openmw-rtxtool` drives a real game headless. `RtxTool::Session` is both the engine's host and the renderer's run: it
@@ -991,6 +1398,16 @@ and includes the instruments, never the reverse. `AGENTS.md` lists the commands.
 - **A stop's own time begins on the frame after its world stands whole**: its clock is held from the move and its
   histories reset through the wait, so how long the world took to arrive moves nothing a stop shows. Refused: counting
   from the stop's first frame, under which two runs of one binary drew one place differently.
+- **A tour's column is covered by a frame that lacks nothing, whether or not content arrived on it**
+  (`Rtx::WorldLack::lacksNothing`, `TourWatch::ColumnSeen`), by the user's decision: no cell of its band to stand and
+  nothing demanded standing nothing. A cell outrun then says the player saw an incomplete world through its whole
+  column, and what the column's frames lacked. Refused: the frame a stop measures after (`WorldLack::isWhole`), on
+  which nothing arrived either: while content waits for room nothing arrives, and when room comes it does, so a
+  column whose stream never idled showed no such frame though nineteen of its forty-one lacked nothing
+  (`research/2026-12-02-arena-deadlocks-at-the-cap.md`).
+- **What a frame lacked of the whole world is one record with the two rules over it** (`Rtx::WorldLack`), which the
+  game's frame report hands out and a stop's wait and a tour's watch read. Refused: the cells, the missing content
+  and the arrival carried apart by each of the three, the rule written again over every copy.
 - **The harness digests a mesh only where the host asks for digests** (`SceneDesc::keepDigests`, a run that hashes or
   describes the scene): each stream's digest and its triangles' are made as the mesh arrives, a mask's as it does, since nothing holds its
   geometry after. Refused: a digest of every mesh the game adds, which a game pays for and never reads; the device's
@@ -1000,6 +1417,18 @@ and includes the instruments, never the reverse. `AGENTS.md` lists the commands.
   file names and reports each entry nothing met, as web-platform-tests' and Chromium's expectation files. Refused:
   refusals as costs, which a limit met every run would still fail; every refusal a fault, under which no mod list's
   tour could pass.
+- **The hold is held to its own clock, and the zone around it is read and not asserted** (`queue-held`): Vulkan
+  orders a timestamp after the commands before it ("the first synchronization scope includes all commands that
+  occur earlier in submission order", "the second synchronization scope includes only the timestamp write
+  operation") and lets it be written "at any stage that is logically later"
+  ([Timestamp Queries](https://docs.vulkan.org/spec/latest/chapters/queries.html#queries-timestamps)), so a zone's
+  start may trail the start of the work after it, and a zone no shorter than its loop is no promise of the API's.
+  The loop leaves a step of its clock past the time asked and states its count less the step, since a reading
+  stands up to a step under its time, and that the two clocks run at one rate is `RtxStressPassTest`'s, over two
+  holds. Refused, by the user's decision: the zone held to the time
+  asked, which AMD's Windows driver read 40 ns under once in five runs; a step read off the timer's readings to
+  allow one of, which comes to that driver's tick of 10 ns by every reading of it; a fixed allowance, and one of
+  15% as the rates' (`research/2026-12-01-hold-zone-clocks.md`).
 - **Qt's painting pool is off under ThreadSanitizer**, since Qt is built without the sanitizer. Refused: a suppressions
   file, which hides a race rather than the pool.
 

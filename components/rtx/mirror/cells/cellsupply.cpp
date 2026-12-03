@@ -1,32 +1,60 @@
 #include "cellsupply.hpp"
 
+#include <cassert>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <components/crashcatcher/crashnote.hpp>
+#include <components/rtx/common/scratch.hpp>
 
 #include "cellreader.hpp"
 #include "prepared.hpp"
 
 namespace Rtx
 {
+    namespace
+    {
+        template <class Prepared>
+        void appendInRoom(std::vector<Prepared*>& list, const std::vector<Prepared*>& from)
+        {
+            assert(list.size() + from.size() <= list.capacity() && "more given back than the reader made room for");
+            list.insert(list.end(), from.begin(), from.end());
+        }
+    }
+
     void CellReturns::clear()
     {
         mCells.clear();
         mGrass.clear();
         mModels.clear();
-        mTextures.clear();
     }
 
-    void CellReturns::take(CellReturns& from)
+    void CellReturns::makeRoom(const ReaderLent& lent)
     {
-        mCells.insert(mCells.end(), from.mCells.begin(), from.mCells.end());
-        mGrass.insert(mGrass.end(), from.mGrass.begin(), from.mGrass.end());
-        mModels.insert(mModels.end(), from.mModels.begin(), from.mModels.end());
-        mTextures.insert(mTextures.end(), from.mTextures.begin(), from.mTextures.end());
+        makeRoomFor(mCells, lent.mCells);
+        makeRoomFor(mGrass, lent.mGrass);
+        makeRoomFor(mModels, lent.mModelHolds);
+    }
 
-        from.clear();
+    void CellReturns::append(const CellReturns& from)
+    {
+        appendInRoom(mCells, from.mCells);
+        appendInRoom(mGrass, from.mGrass);
+        appendInRoom(mModels, from.mModels);
+    }
+
+    void CellReturns::giveUnadopted(PreparedCell& cell)
+    {
+        mModels.insert(mModels.end(), cell.mModels.begin(), cell.mModels.end());
+        mCells.push_back(&cell);
+    }
+
+    void CellReturns::giveUnadopted(PreparedGrass& grass)
+    {
+        mModels.insert(mModels.end(), grass.mModels.begin(), grass.mModels.end());
+        mGrass.push_back(&grass);
     }
 
     CellSupply::CellSupply() = default;
@@ -86,6 +114,13 @@ namespace Rtx
             mMonitor.await([&] { return mTable.isRead(*owed, kind); });
     }
 
+    bool CellSupply::awaitFiledFor(const std::chrono::milliseconds patience)
+    {
+        mOnFrame.check();
+
+        return mMonitor.awaitFor(patience, [&] { return mTable.hasRead(); }) == Misc::Monitor::Awaited::Ready;
+    }
+
     void CellSupply::collectFiled(std::vector<PreparedCell*>& cells, std::vector<PreparedGrass*>& grass)
     {
         mOnFrame.check();
@@ -131,10 +166,13 @@ namespace Rtx
         if (mReturning.empty())
             return;
 
+        // **Appended into room the reader made when it lent it** (`file`): a publish copies pointers and reaches the
+        // heap for none, however many publishes the reader has yet to take.
         mMonitor.give([&] {
-            mReturned.take(mReturning);
+            mReturned.append(mReturning);
             return true;
         });
+        mReturning.clear();
     }
 
     ReaderMemory CellSupply::getReaderMemory()
@@ -152,9 +190,6 @@ namespace Rtx
         for (PreparedGrass* grass : mRecycling.mGrass)
             mReader->giveBack(*grass);
 
-        for (PreparedTexture* texture : mRecycling.mTextures)
-            mReader->giveBack(*texture);
-
         for (PreparedModel* model : mRecycling.mModels)
             mReader->giveBack(*model);
 
@@ -166,7 +201,8 @@ namespace Rtx
         mMonitor.serve(
             stop, [&] { return !mReturned.empty() || mTable.canPick(); },
             [&] {
-                mRecycling.take(mReturned);
+                assert(mRecycling.empty() && "a turn begun with the last turn's returns not put away");
+                std::swap(mRecycling, mReturned);
                 mPicked = mTable.pick();
             },
             [&](const std::stop_token& turn) {
@@ -176,47 +212,43 @@ namespace Rtx
             });
     }
 
-    void CellSupply::read(const CellPick& pick, const std::stop_token& stop)
+    template <class Prepared>
+    void CellSupply::file(const CellPick& pick, Prepared& made, const std::stop_token& stop)
     {
+        if (stop.stop_requested())
+            return;
+        const ReaderMemory measured = mReader->measure();
+
+        // **Room for everything lent to come back, made before the frame can see the read**: in the list the frame
+        // appends to and in the one that changes places with it at the next turn. The first grows under the lock,
+        // on this thread, and only where what is lent has doubled.
+        const ReaderLent lent = mReader->getLent();
+        mRecycling.makeRoom(lent);
+        bool filed = false;
+        mMonitor.hand([&] {
+            mReturned.makeRoom(lent);
+            filed = mTable.file(pick, made);
+            mMeasured = measured;
+        });
+        if (filed)
+            return;
+
         // What a band let go of while it was in hand goes back as the frame's own returns do, every hold the reader
         // lent it with it, and is never handed.
+        mRecycling.giveUnadopted(made);
+        recycle();
+    }
+
+    void CellSupply::read(const CellPick& pick, const std::stop_token& stop)
+    {
         if (pick.mKind == ReadKind::Grass)
         {
             const Crash::NoteScope noted("reading the groundcover of the cell {}, {}", pick.mCell.x(), pick.mCell.y());
-            PreparedGrass& made = mReader->readGrass(pick.mCell, stop);
-            if (stop.stop_requested())
-                return;
-            const ReaderMemory measured = mReader->measure();
-            bool filed = false;
-            mMonitor.hand([&] {
-                filed = mTable.file(pick, made);
-                mMeasured = measured;
-            });
-            if (!filed)
-            {
-                mRecycling.mModels.assign(made.mModels.begin(), made.mModels.end());
-                mRecycling.mGrass.push_back(&made);
-                recycle();
-            }
+            file(pick, mReader->readGrass(pick.mCell, stop), stop);
             return;
         }
 
         const Crash::NoteScope noted("reading the cell {}, {}", pick.mCell.x(), pick.mCell.y());
-        PreparedCell& made = mReader->read(pick.mCell, stop);
-        if (stop.stop_requested())
-            return;
-        const ReaderMemory measured = mReader->measure();
-        bool filed = false;
-        mMonitor.hand([&] {
-            filed = mTable.file(pick, made);
-            mMeasured = measured;
-        });
-        if (!filed)
-        {
-            mRecycling.mModels.assign(made.mModels.begin(), made.mModels.end());
-            made.mGround.collectTextures(mRecycling.mTextures);
-            mRecycling.mCells.push_back(&made);
-            recycle();
-        }
+        file(pick, mReader->read(pick.mCell, stop), stop);
     }
 }

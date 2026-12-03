@@ -8,6 +8,7 @@
 #include <osg/Vec2i>
 #include <osg/Vec3f>
 
+#include <apps/components_tests/rtx/support/allocations.hpp>
 #include <components/rtx/mirror/cells/cellgrid.hpp>
 #include <components/rtx/mirror/cells/cellsupply.hpp>
 #include <components/rtx/mirror/cells/celltable.hpp>
@@ -89,6 +90,9 @@ namespace Rtx
         /// **The reader waits at `sReadAheadMost` reads the frame has not adopted**, and a read nearer than every one
         /// of its kind waiting is taken past it: eight of the nine filed, the ninth waits; one adopted, it is taken.
         /// The eye moved two cells east, its own new cell is nearer than every read waiting, and is taken at once.
+        ///
+        /// **How many reads a collect finds is no collect's allocation**: the first, of one cell, makes room for
+        /// every record's, and the six filed before the next reach the heap for none.
         TEST_F(RtxCellTableTest, theReaderWaitsAtTheBoundButForAReadNearerThanEveryOneWaiting)
         {
             static_assert(CellTable::sReadAheadMost == 8);
@@ -97,18 +101,26 @@ namespace Rtx
             ASSERT_TRUE(grass.has_value());
             ASSERT_TRUE(mTable.file(*grass, mGrass[0]));
 
+            EXPECT_EQ(readNextCell(), sNearestFirst[0]);
+            std::vector<PreparedCell*> cells;
+            std::vector<PreparedGrass*> grasses;
+            mTable.collectFiled(cells, grasses);
+            ASSERT_EQ(cells.size(), 1u);
+            ASSERT_EQ(grasses.size(), 1u);
+            PreparedCell* const nearestRead = cells[0];
+
             // The groundcover is one of the eight.
-            for (std::size_t at = 0; at < 7; ++at)
+            for (std::size_t at = 1; at < 7; ++at)
                 EXPECT_EQ(readNextCell(), sNearestFirst[at]);
             EXPECT_FALSE(mTable.canPick()) << "eight wait, and the next is past every one of them";
             EXPECT_FALSE(mTable.pick().has_value());
 
-            std::vector<PreparedCell*> cells;
-            std::vector<PreparedGrass*> grasses;
-            mTable.collectFiled(cells, grasses);
-            ASSERT_EQ(cells.size(), 7u);
-            ASSERT_EQ(grasses.size(), 1u);
-            EXPECT_EQ(mTable.adoptCell(), cells[0]) << "the nearest read, adopted";
+            cells.clear();
+            grasses.clear();
+            EXPECT_EQ(Testing::allocationsIn([&] { mTable.collectFiled(cells, grasses); }), 0u);
+            ASSERT_EQ(cells.size(), 6u);
+            EXPECT_TRUE(grasses.empty());
+            EXPECT_EQ(mTable.adoptCell(), nearestRead) << "the nearest read, adopted";
             EXPECT_EQ(readNextCell(), sNearestFirst[7]);
             EXPECT_FALSE(mTable.canPick());
 
@@ -164,7 +176,7 @@ namespace Rtx
             CellTarget target = targetAt(osg::Vec2i(0, 0));
             target.mGrassBand = 0.0f;
             target.mGrassKept = 0.0f;
-            target.mPredicted = { targetAt(osg::Vec2i(10, 0)).mEye };
+            target.predict(std::array{ targetAt(osg::Vec2i(10, 0)).mEye });
             mTable.retarget(target, mBack, mDropped);
 
             std::vector<osg::Vec2i> taken;
@@ -183,10 +195,55 @@ namespace Rtx
                 EXPECT_EQ(taken[sNearestFirst.size() + at], sNearestFirst[at] + osg::Vec2i(10, 0));
             }
 
-            target.mPredicted.clear();
+            target.predict({});
             mTable.retarget(target, mBack, mDropped);
             EXPECT_EQ(mTable.countStood(ReadKind::Cell), 9u) << "the prediction's nine let go";
             EXPECT_TRUE(mDropped.mCells.empty()) << "stood, so the frame's placer lets go of them";
+        }
+
+        /// **A target keeps the two predicted centres nearest its eye, and the table wants their bands and no
+        /// third's**: of centres at (10, 0), (20, 0) and (30, 0) an eye at the origin keeps the first two, the nearer
+        /// first whatever order they came in, and with the eye's own band 27 cells are wanted, where every view the
+        /// game preloaded into was a band read and held. The eye at (26, 0), the third is the nearest and the first
+        /// is the one let go; of two as near, the earlier is kept ahead.
+        TEST_F(RtxCellTableTest, aTargetKeepsTheTwoPredictedCentresNearestItsEye)
+        {
+            static_assert(CellTarget::sCentresMost == 2);
+            const std::array<osg::Vec3f, 3> centres{ targetAt(osg::Vec2i(30, 0)).mEye, targetAt(osg::Vec2i(10, 0)).mEye,
+                targetAt(osg::Vec2i(20, 0)).mEye };
+            CellTarget target = targetAt(osg::Vec2i(0, 0));
+            target.mGrassBand = 0.0f;
+            target.mGrassKept = 0.0f;
+            target.predict(centres);
+            ASSERT_EQ(target.predicted().size(), 2u);
+            EXPECT_EQ(target.predicted()[0], centres[1]);
+            EXPECT_EQ(target.predicted()[1], centres[2]);
+            EXPECT_TRUE(target.wants(osg::Vec2i(20, 0)));
+            EXPECT_FALSE(target.wants(osg::Vec2i(30, 0)));
+
+            mTable.retarget(target, mBack, mDropped);
+            std::size_t wanted = 0;
+            while (mTable.pick().has_value())
+                ++wanted;
+            EXPECT_EQ(wanted, 27u) << "the eye's nine and nine a centre kept";
+
+            CellTarget moved = targetAt(osg::Vec2i(26, 0));
+            moved.predict(centres);
+            ASSERT_EQ(moved.predicted().size(), 2u);
+            EXPECT_EQ(moved.predicted()[0], centres[0]) << "four cells off";
+            EXPECT_EQ(moved.predicted()[1], centres[2]) << "six cells off";
+            EXPECT_FALSE(moved.wants(osg::Vec2i(10, 0)));
+
+            CellTarget between = targetAt(osg::Vec2i(20, 0));
+            between.predict(std::array{ centres[0], centres[1] });
+            EXPECT_EQ(between.predicted()[0], centres[0]) << "as near as the other, and the earlier";
+            between.predict(std::array{ centres[1] });
+            EXPECT_EQ(between.predicted().size(), 1u);
+            EXPECT_EQ(between, [&] {
+                CellTarget same = targetAt(osg::Vec2i(20, 0));
+                same.predict(std::array{ centres[1] });
+                return same;
+            }()) << "a centre dropped leaves nothing behind it";
         }
 
         /// **A settled walk is owed the nearest read its band lacks**, within the band alone: nothing once the band

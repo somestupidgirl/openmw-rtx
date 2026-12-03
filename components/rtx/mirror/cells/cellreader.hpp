@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <stop_token>
@@ -32,6 +33,15 @@ namespace Rtx
 {
     class ContentSource;
     class GroundcoverSource;
+
+    /// What a reader has out: the cells and the groundcover it lent, and the holds on its models, one a cell or a
+    /// groundcover that names one.
+    struct ReaderLent
+    {
+        std::size_t mCells = 0;
+        std::size_t mGrass = 0;
+        std::size_t mModelHolds = 0;
+    };
 
     /// Reads one cell (its ground and its paged references) into a `PreparedCell`, on whichever thread owns this: what
     /// `Terrain::ObjectPaging::createChunk` reads through `Terrain::ObjectStorage`, and none of what it merges. A model
@@ -69,13 +79,12 @@ namespace Rtx
         /// images with it where nothing else names them.
         void giveBack(PreparedModel& model);
 
-        /// Takes back one cell's hold on an image its ground named. The image goes where it was the
-        /// last.
-        void giveBack(PreparedTexture& texture);
-
         /// What the models this made keep, lent and spare. Walks every one, so it is asked once a
         /// cell read, on the reader's own thread.
         ReaderMemory measure() const;
+
+        /// What is out now, each of which comes back once.
+        ReaderLent getLent() const;
 
     private:
         /// Reads the cell into `prepared`, which `read` has taken and lends after: the whole of a
@@ -126,11 +135,9 @@ namespace Rtx
         void addReference(PreparedModel& model, const PreparedRef& ref, std::vector<PreparedModel*>& models,
             std::vector<PreparedRef>& refs);
 
-        /// The reading of a layer's texture at `path`, made where this holds none under that path,
-        /// and one more holder counted on it: its diffuse, and its normal map where it has one. The
-        /// file is opened here and only on a miss, so a layer every cell of a band wears is opened
-        /// once for as long as any of them holds it.
-        PreparedTexture& readTexture(const VFS::Path::Normalized& path);
+        /// The image at `path` as the content answers it, or null where none reads there: a file that does not read
+        /// keeps its layer and its path, for the texture table to stand in and refuse.
+        osg::ref_ptr<const osg::Image> openImage(const VFS::Path::Normalized& path);
 
         const Terrain::ObjectStorage& mStorage;
         ContentSource& mContent;
@@ -145,8 +152,10 @@ namespace Rtx
         ThreadContent mComputed;
         TemplateWalk mWalk;
 
-        /// What the storage reads this reader's cells with, kept from one cell to the next.
+        /// What the storage and the groundcover read this reader's cells with, each kept from one cell to the next;
+        /// the groundcover's is null where the world has none.
         std::unique_ptr<Terrain::RefCollector> mCollector;
+        std::unique_ptr<Terrain::RefCollector> mGrassCollector;
 
         // Refilled per cell, per model and per image.
         std::vector<Terrain::PagedCellRef> mRefScratch;
@@ -154,25 +163,20 @@ namespace Rtx
         Spares<PreparedCell> mCells;
         Spares<PreparedGrass> mGrass;
         Spares<PreparedModel> mModels;
-        Spares<PreparedTexture> mTextures;
 
         /// What a model is filed under: its path, and whether it was read as groundcover.
         using ModelKey = std::pair<std::string_view, ModelUse>;
 
-        /// What the two tables are ordered by: the path each is filed under.
+        /// What the table is ordered by: the path each model is filed under.
         struct PathOf
         {
             ModelKey operator()(const PreparedModel* held) const { return { held->mPath, held->mUse }; }
-            std::string_view operator()(const PreparedTexture* held) const { return held->mPath.value(); }
         };
 
-        /// Every model and every ground texture lent, sorted by path — searched rather than keyed,
-        /// because a lookup then costs no node and no string. By path and not by image, because a
-        /// texture that does not read has no image and still stands, as the stand-in.
+        /// Every model lent, sorted by path — searched rather than keyed, because a lookup then costs no node and
+        /// no string.
         boost::container::flat_set<PreparedModel*, KeyedLess<ModelKey, PathOf>, std::vector<PreparedModel*>>
             mModelsByPath;
-        boost::container::flat_set<PreparedTexture*, KeyedLess<std::string_view, PathOf>, std::vector<PreparedTexture*>>
-            mTexturesByPath;
 
         /// The model path each record names, as `readModel` files it — empty where the record
         /// names none. Built the first time a reference to the record is met and kept for the

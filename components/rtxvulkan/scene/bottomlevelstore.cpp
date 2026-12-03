@@ -133,7 +133,7 @@ namespace Rtx
     BottomLevelStore::BottomLevelStore(const Device& device, const VkDeviceSize buildRoom)
         : mDevice(device)
         , mBuildRoom(buildRoom)
-        , mScratch(device, BufferKind::DeviceLocal, sScratchUsage, "build scratch", GrowableBuffer::Growth::Exact)
+        , mScratch(device, BufferKind::DeviceLocal, sScratchUsage, "build scratch", GrowableBuffer::Within{ buildRoom })
     {
     }
 
@@ -168,16 +168,6 @@ namespace Rtx
         mChanged.addMakingRoom(slot);
     }
 
-    void BottomLevelStore::release(const std::span<const MeshIndex> meshes)
-    {
-        for (const MeshIndex mesh : meshes)
-            // A slot this never held: a scene can add a mesh and sweep it in the same window, before anything was
-            // handed over to build it.
-            if (mRows.holds(mesh))
-                retire(mesh);
-        mRefittable.compact();
-    }
-
     void BottomLevelStore::execute(
         const Executing& executing, const SceneDesc& scene, const std::span<const ResidencyOp> ops)
     {
@@ -185,8 +175,10 @@ namespace Rtx
 
         grow(scene.meshes().getRows().size());
 
-        // **Drops, then copies, then builds**: a copy reads what stood before this hand-over, never what it builds,
-        // since residency moves and copies only what stood; a build lands in a slot no copy reads.
+        // **Drops, then copies, then builds**: a copy reads what stood before this hand-over, never what it writes,
+        // since residency issues no operation that gives back a slot the hand-over reserved
+        // (`Residency::ensureRoom`): a structure a drain moves is copied tight a hand-over later, so no copy reads
+        // another's, and a build lands in a slot no copy reads.
         mBuilds.clear();
         bool copied = false;
         for (const ResidencyOp& op : ops)
@@ -199,11 +191,8 @@ namespace Rtx
         for (const ResidencyOp& op : ops)
             if (const auto* copying = std::get_if<CopyStructure>(&op))
             {
-                // A barrier between two copies, since a structure moved out of a draining slab may be the one its
-                // compaction reads in the same hand-over.
-                if (std::exchange(copied, true))
-                    barrierAfterRun(executing.mBatch.getCommands());
                 copy(executing.mBatch.getCommands(), executing.mArena, *copying);
+                copied = true;
             }
         if (copied)
             barrierAfterRun(executing.mBatch.getCommands());
@@ -216,9 +205,12 @@ namespace Rtx
 
     void BottomLevelStore::drop(const DropStructure& op)
     {
-        // A mesh the scene freed went with its release already, and its slot may stand another tenant's since.
-        if (mRows.holds(op.mMesh) && !mRows[op.mMesh].mStructure.isEmpty() && mRows[op.mMesh].mSlot == op.mFrom)
-            retire(op.mMesh);
+        // **Residency's drop is the one way a structure leaves**, so it names what stands: the scene's freed list
+        // destroyed a mesh's structure as well, ahead of the drop, which then had to find nothing.
+        assert(mRows.holds(op.mMesh) && "a structure dropped from a row the store never had");
+        assert(!mRows[op.mMesh].mStructure.isEmpty() && "a structure dropped that stands nowhere");
+        assert(mRows[op.mMesh].mSlot == op.mFrom && "a structure dropped from another slot than it stands in");
+        retire(op.mMesh);
     }
 
     void BottomLevelStore::copy(const VkCommandBuffer commands, const ContentArena& arena, const CopyStructure& op)
@@ -231,6 +223,7 @@ namespace Rtx
         const bool compact = op.mKind == StructureCopy::Compact;
         assert((!compact || row.mCompaction == Compaction::Answered) && "made tight before its size was answered");
         const VkDeviceSize size = compact && row.mTightSize > 0 ? row.mTightSize : row.mSize;
+        assert(size <= op.mBytes && "a structure copied past the room its slot gives");
         AccelerationStructure made
             = AccelerationStructure::bottomLevel(mDevice, arena.getBuffer(op.mTo.mBlock), op.mTo.mOffset, size);
         const VkCopyAccelerationStructureInfoKHR info{
@@ -330,7 +323,7 @@ namespace Rtx
         const VkDeviceSize mostScratch = splitIntoRuns(
             mBuilds.size(), mBuildRoom, [&](const std::size_t at) { return std::optional(mBuilding[at].mScratch); },
             [&](const std::size_t at, const std::uint64_t offset) { mBuilding[at].mScratchOffset = offset; }, mRunEnds);
-        mScratch.growTo(mostScratch);
+        mScratch.ensure(mostScratch);
         const VkDeviceAddress scratchAddress = mScratch.get().addressFor();
 
         const VkCommandBuffer commands = executing.mBatch.getCommands();

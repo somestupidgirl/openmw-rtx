@@ -7,6 +7,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include <components/rtx/frame/debuglines.hpp>
+#include <components/rtx/frame/exposurerule.hpp>
 #include <components/rtx/frame/reconstruction.hpp>
 #include <components/rtx/shaders/visibility.h>
 #include <components/rtx/world/sunglare.hpp>
@@ -27,7 +28,8 @@ namespace Rtx
     class GpuTimer;
     class Image;
     class Uploads;
-    class VisibilityPass;
+    class TraceInputs;
+    class TraceKernels;
     struct TraceResult;
 
     /// What a frame asks of the display chain beyond what a picture inside the interface does:
@@ -35,10 +37,9 @@ namespace Rtx
     /// timer, and cannot be handed any of them. Nothing here is held.
     struct FrameLook
     {
-        /// How the eye scales the frame: adapted off the shown frame at its own rate — from where
-        /// `MeasuredExposure::mStart` says after `loseEye` — or fixed at a scale, or held at the one
-        /// the frame before ended on. A picture is measured off nothing, which
-        /// `ExposurePass::getPictureExposure` says is a buffer of its own.
+        /// How the eye scales the frame: adapted off the shown frame at its own rate, and taken outright from
+        /// the frame after `loseEye`, or fixed at a scale, or held at the one the frame before ended on. A picture is
+        /// measured off nothing, which `ExposurePass::getPictureExposure` says is a buffer of its own.
         ExposureRule mExposure;
 
         /// What a measured eye's scale is offset by, `WorldOptions::mExposureBias`.
@@ -125,7 +126,8 @@ namespace Rtx
         /// @param puffs the trace's own pass, which composites the sprites over what was traced.
         /// @param textureLayout the scene's bindless textures, which the curve samples the star
         ///        sheet out of.
-        DisplayChain(const Device& device, const VisibilityPass& puffs, const SetLayout& textureLayout);
+        DisplayChain(const Device& device, const TraceKernels& kernels, const TraceInputs& inputs,
+            const SetLayout& textureLayout);
 
         /// The lens over `width` by `height`, which is what the frame is by the time the curve
         /// maps it: the upscaler's output where one runs and the trace's own extent where none
@@ -163,6 +165,9 @@ namespace Rtx
         /// that measures. `FramePast::mEyeLost`, and the one route by which the eye hears it.
         void loseEye() { mExposureStale = mGlareStale = true; }
 
+        /// Says the measured exposure alone is worthless, the glare's share kept: `FramePast::mExposureLost`.
+        void loseExposure() { mExposureStale = true; }
+
         /// Records everything from the puffs to the target, and leaves `what.mTarget` as
         /// `what.mLeftAs`. Hands back what the curve mapped: the shown frame with the puffs over it,
         /// in linear radiance, left in `GENERAL` for a read back once the frame has run.
@@ -174,7 +179,8 @@ namespace Rtx
         /// which is nearly every frame.
         void recordDebugLines(VkCommandBuffer commands, const Display& what, const FrameLook& look);
 
-        const VisibilityPass& mPuffs;
+        const TraceKernels& mKernels;
+        const TraceInputs& mInputs;
 
         BloomPass mBloom;
         ExposurePass mExposure;

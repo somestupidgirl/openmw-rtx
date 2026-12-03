@@ -13,9 +13,12 @@
 #include <osg/Vec3f>
 
 #include <apps/openmw/mwrender/rtx/rtxrun.hpp>
+#include <components/rtx/frame/exposurerule.hpp>
 #include <components/rtx/frame/frameextents.hpp>
 #include <components/rtx/frame/reconstruction.hpp>
+#include <components/rtx/frame/renderprofile.hpp>
 #include <components/rtx/frame/upscale.hpp>
+#include <components/rtx/renderer/framereport.hpp>
 #include <components/rtx/renderer/renderer.hpp>
 #include <components/rtx/shaders/look.h>
 #include <components/rtx/world/frameworld.hpp>
@@ -75,8 +78,10 @@ namespace RtxTool
         /// short view rather than a fault.
         GroundReaches,
 
-        /// Every cell of the reach stands its ground, one placement a cell. A cell the ring did not
-        /// stand is a hole, under the player's feet as readily as at the horizon.
+        /// Every cell of the reach stands its ground, one placement a cell: a cell the ring did not stand is a hole.
+        /// The cells the game stands, under the player's feet, are held to every one; the rest of the reach is short
+        /// by no more than the ring's one cell a frame leaves a stop that flies (`Rtx::AdoptionBacklog`), which is
+        /// nought wherever the stop stands or flies no faster than the rule keeps up with.
         GroundStands,
 
         /// No two lights stand at the same point. The lamps of unloaded cells are read out of the
@@ -426,8 +431,9 @@ namespace RtxTool
         /// What this stop asserts. Empty for a stop that only draws.
         std::vector<Check> mChecks;
 
-        /// The exterior cells the stop must cover: each is covered once a frame stood whole while the player was in
-        /// its column, and one the flight outran is a finding (`FindingKind::Outrun`). A tour's land leg's.
+        /// The exterior cells the stop must cover: each is covered once a frame lacked nothing of the world while
+        /// the player was in its column, and one the flight outran is a finding (`FindingKind::Outrun`). A tour's
+        /// land leg's.
         std::vector<osg::Vec2i> mCovers;
 
         /// Where the stop stands in a soak: the first pass, or the same flight flown again at the run's end, whose
@@ -659,6 +665,10 @@ namespace RtxTool
         /// Where the run was left, as a stop that would put a camera back there, so a place somebody
         /// flew to and closed the window on is not lost. Nothing where no stop began.
         std::optional<Stop> mLeft;
+
+        /// The stops passed over, by name and in the order met (`RunRecord::skip`), a name once a stop that bore it:
+        /// each wrote nothing, so a verb that planned what its stops write judges the others' alone.
+        std::vector<std::string> mPassedOver;
 
         /// Every picture the stops wrote, where the request kept them (`SessionRequest::mKeepsPictures`): the
         /// result's and not the verb's, so nothing the verb holds is written into while the run lasts.
