@@ -30,6 +30,7 @@ bundle() {
 #!/bin/sh
 cd "\$(dirname "\$0")"
 export DYLD_LIBRARY_PATH="\$PWD"
+export SDL_VULKAN_LIBRARY="\$PWD/libvulkan.1.dylib"
 export VK_ICD_FILENAMES="\${VK_ICD_FILENAMES:-$ICD}"
 exec ./$program "\$@"
 EOF
