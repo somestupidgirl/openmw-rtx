@@ -131,6 +131,7 @@ elseif(APPLE)
         PRIVATE
             appendfileposix.cpp
             fifoposix.cpp
+            filestatmacos.cpp
             fileposix.cpp
             gpu.cpp
             gpulinux.cpp
