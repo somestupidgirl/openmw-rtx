@@ -14,3 +14,5 @@ Not the fork's supported route (`./omw` builds on Linux and Windows): a port for
 4. Run with `DYLD_LIBRARY_PATH` naming a folder holding the Khronos loader (`libvulkan.1.dylib`) and
    `VK_ICD_FILENAMES` naming the RADV ICD manifest; `openmw-iniimporter` writes `~/.config/openmw/openmw.cfg`
    as `./omw release setup` does.
+5. `env/macos/bundle.sh <libvulkan.1.dylib>` lays out `OpenMW-RTX.app` and `OpenMW-RTX-CS.app` in `out/mac/bundles`,
+   each setting step 4's variables itself, the ICD the installed RDNA4 driver's unless `VK_ICD_FILENAMES` names another.
